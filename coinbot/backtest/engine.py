@@ -239,7 +239,7 @@ def metrics(tk: pd.DataFrame, curve: pd.Series, initial: float) -> dict:
 
 
 def yearly(curve: pd.Series) -> pd.Series:
-    y = curve.resample("YE").last()
+    y = curve.resample("YE").last().ffill()   # a year without trades keeps the equity flat
     first = curve.iloc[0]
     prev = pd.concat([pd.Series([first]), y.iloc[:-1]]).to_numpy()
     return pd.Series(y.to_numpy() / prev - 1, index=y.index.year)

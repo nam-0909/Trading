@@ -20,7 +20,10 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
+from pathlib import Path
+
 from coinbot.config import DATA, DERIVED, MODELS
+from coinbot.features.build import TF_DELTA
 from coinbot.model import dataset as ds
 
 log = logging.getLogger("train")
@@ -109,19 +112,23 @@ def walk_forward(tf: str, start: str = "2021-01-01") -> pd.DataFrame:
     return pred
 
 
-def train_final(tf: str) -> None:
+def train_final(tf: str, until: str | None = None, out: Path = MODELS) -> None:
+    """Deployable model on all labelled data. With `until`, only rows whose label window ended
+    before that date: used to replay the bot on a later period the model has never seen."""
     cfg = ds.MODEL_CFG[tf]
     df = ds.load(tf)
     df = df[np.isfinite(df.y_tb)]
+    if until:
+        df = df[df.time + TF_DELTA[tf] * (cfg["horizon"] + 1) < pd.Timestamp(until, tz="UTC")]
     feats = feature_list(df)
     min_leaf = {"1h": 400, "4h": 200, "1d": 100}[tf]
     bst, rounds = fit(df, feats, tf, min_leaf=min_leaf)
-    MODELS.mkdir(parents=True, exist_ok=True)
-    bst.save_model(str(MODELS / f"lgbm_{tf}.txt"))
+    out.mkdir(parents=True, exist_ok=True)
+    bst.save_model(str(out / f"lgbm_{tf}.txt"))
     meta = {"tf": tf, "features": feats, "rounds": rounds, "ctx": list(cfg["ctx"]), "k": cfg["k"],
             "horizon": cfg["horizon"], "trained_until": str(df.time.max()), "rows": len(df),
             "classes": ["down", "neither", "up"]}
-    (MODELS / f"lgbm_{tf}.json").write_text(json.dumps(meta, indent=1))
+    (out / f"lgbm_{tf}.json").write_text(json.dumps(meta, indent=1))
     log.info("[%s] final model: %d rounds on %d rows, data until %s", tf, rounds, len(df), df.time.max())
 
 
@@ -135,6 +142,8 @@ def main() -> None:
     ap.add_argument("--tf", nargs="+", default=["1d", "4h", "1h"])
     ap.add_argument("--final", action="store_true", help="also train the deployable model on all data")
     ap.add_argument("--skip-wf", action="store_true")
+    ap.add_argument("--until", help="final model only from data labelled before this date")
+    ap.add_argument("--out", default=str(MODELS), help="folder for the final model")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(DATA / "train.log")])
@@ -142,7 +151,7 @@ def main() -> None:
         if not args.skip_wf:
             walk_forward(tf)
         if args.final:
-            train_final(tf)
+            train_final(tf, args.until, Path(args.out))
 
 
 if __name__ == "__main__":

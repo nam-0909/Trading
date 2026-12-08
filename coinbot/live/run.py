@@ -39,12 +39,13 @@ from coinbot.model.predictor import Predictor
 log = logging.getLogger("run")
 
 
-def load_config(path: str | None) -> BotConfig:
+def load_config(path: str | None, tf: str | None = None) -> BotConfig:
     cfg = BotConfig()
-    strategy = MODELS / f"strategy_{cfg.tf}.json"
     data: dict = {}
     if path:
         data = tomllib.loads(Path(path).read_text())
+    if tf:
+        data["tf"] = tf
     tf = data.get("tf", cfg.tf)
     strategy = MODELS / f"strategy_{tf}.json"
     names = {f.name for f in fields(BotConfig)}
@@ -121,7 +122,7 @@ class PaperPrices:
 
 
 def run_live(args) -> None:
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.tf)
     broker, source = build(cfg, args.live)
     if isinstance(broker, PaperBroker):
         broker = PaperPrices(broker, source, cfg.tf)
@@ -136,7 +137,7 @@ def run_live(args) -> None:
 
 def replay(args) -> dict:
     """Drive the real bot code bar by bar over archived data with a paper account."""
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.tf)
     cfg.exchange = "paper"
     if args.symbols:
         cfg.symbols = args.symbols
@@ -146,12 +147,14 @@ def replay(args) -> dict:
         (sd / f).unlink(missing_ok=True)
     source = ReplaySource(limit=1000)
     broker = PaperBroker(cash=cfg.paper_equity)
-    bot = TradingBot(cfg, broker, source, Predictor(cfg.tf))
+    model_dir = Path(args.model_dir) if args.model_dir else MODELS
+    bot = TradingBot(cfg, broker, source, Predictor(cfg.tf, model_dir))
+    log.info("replay with model trained until %s", bot.predictor.meta.get("trained_until"))
     end = pd.Timestamp(args.end, tz="UTC") if args.end else None
     if end is None:
         from coinbot.data.store import load_bars
         end = load_bars("BTCUSDT", cfg.tf).index[-1] + bot.step
-    start = end - pd.Timedelta(days=args.days)
+    start = pd.Timestamp(args.start, tz="UTC") if args.start else end - pd.Timedelta(days=args.days)
     times = pd.date_range(start, end, freq=bot.step)
     equity = []
     for now in times:
@@ -192,11 +195,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", nargs="?", default="run", choices=["run", "replay"])
     ap.add_argument("--config")
+    ap.add_argument("--tf", help="model timeframe (1h/4h/1d); overrides the config file")
     ap.add_argument("--live", action="store_true", help="confirm real-money trading")
     ap.add_argument("--once", action="store_true", help="score the latest bar once and exit")
     ap.add_argument("--days", type=float, default=14)
+    ap.add_argument("--start")
     ap.add_argument("--end")
     ap.add_argument("--symbols", nargs="*")
+    ap.add_argument("--model-dir", help="replay: use a model from this folder (e.g. one trained with --until)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
                         handlers=[logging.StreamHandler(sys.stdout)])
