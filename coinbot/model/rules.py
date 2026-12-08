@@ -1,0 +1,91 @@
+"""Readable combination rules: a shallow decision tree fitted on 2017-2023 and
+checked leaf by leaf on 2024-2026. Each leaf is an "IF a AND b AND c" rule with
+its rise / fall frequencies in both periods.
+
+    python -m coinbot.model.rules --tf 1d 4h 1h
+"""
+from __future__ import annotations
+
+import argparse
+
+import numpy as np
+import pandas as pd
+from sklearn.tree import DecisionTreeClassifier
+
+from coinbot.analysis.report import ko, fmt, pct
+from coinbot.config import REPORTS
+from coinbot.model import dataset as ds
+from coinbot.model.train import feature_list
+
+SPLIT = pd.Timestamp("2024-01-01", tz="UTC")
+
+
+def leaf_rules(tree: DecisionTreeClassifier, feats: list[str]) -> dict[int, list[str]]:
+    t = tree.tree_
+    out: dict[int, list[str]] = {}
+
+    def walk(node, conds):
+        if t.children_left[node] == -1:
+            out[node] = conds
+            return
+        f, thr = feats[t.feature[node]], t.threshold[node]
+        walk(t.children_left[node], conds + [f"{ko(f)} ≤ {fmt(thr)}"])
+        walk(t.children_right[node], conds + [f"{ko(f)} > {fmt(thr)}"])
+
+    walk(0, [])
+    return out
+
+
+def mine(tf: str, depth: int = 4, min_leaf_frac: float = 0.01) -> str:
+    df = ds.load(tf)
+    df = df[np.isfinite(df.y_tb)]
+    feats = [f for f in feature_list(df) if not f.startswith(("hour", "dow"))]
+    X = df[feats].astype("float32").fillna(-999)
+    y = df.y_tb.astype(int).to_numpy()
+    is_ = (df.time < SPLIT).to_numpy()
+    tree = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=max(500, int(min_leaf_frac * is_.sum())),
+                                  random_state=0)
+    tree.fit(X[is_].iloc[::3], y[is_][::3])
+    leaves = tree.apply(X)
+    rules = leaf_rules(tree, feats)
+    base = {p: (np.mean(y[m] == 1), np.mean(y[m] == -1)) for p, m in (("is", is_), ("oos", ~is_))}
+    rows = []
+    for leaf, conds in rules.items():
+        m = leaves == leaf
+        r = {"rule": " 그리고 ".join(c.replace("-999", "결측") for c in conds)}
+        for p, mm in (("is", m & is_), ("oos", m & ~is_)):
+            r[f"n_{p}"] = int(mm.sum())
+            r[f"up_{p}"] = float(np.mean(y[mm] == 1)) if mm.any() else np.nan
+            r[f"dn_{p}"] = float(np.mean(y[mm] == -1)) if mm.any() else np.nan
+        r["edge_is"] = r["up_is"] - r["dn_is"] - (base["is"][0] - base["is"][1])
+        r["edge_oos"] = r["up_oos"] - r["dn_oos"] - (base["oos"][0] - base["oos"][1])
+        rows.append(r)
+    t = pd.DataFrame(rows).sort_values("edge_is", ascending=False)
+    lines = [f"### {tf} 조합 규칙 (결정트리 깊이 {depth}, 2017~2023에서 학습 → 2024~2026에서 검증)", "",
+             "| 규칙 | 2017~23 상승/하락 (표본) | 2024~26 상승/하락 (표본) | 검증 |", "|---|---|---|---|"]
+    for r in t.itertuples():
+        same = np.sign(r.edge_is) == np.sign(r.edge_oos) and abs(r.edge_oos) > 0.02
+        verdict = ("유지 ✅" if same else "무너짐 ❌") if abs(r.edge_is) > 0.03 else "중립"
+        lines.append(f"| {r.rule} | {pct(r.up_is)} / {pct(r.dn_is)} ({r.n_is:,}) | "
+                     f"{pct(r.up_oos)} / {pct(r.dn_oos)} ({r.n_oos:,}) | {verdict} |")
+    lines.append(f"| *(기준)* | {pct(base['is'][0])} / {pct(base['is'][1])} | "
+                 f"{pct(base['oos'][0])} / {pct(base['oos'][1])} | |")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tf", nargs="+", default=["1d", "4h", "1h"])
+    args = ap.parse_args()
+    parts = ["# 조합 규칙 (결정트리로 찾은 IF-THEN 규칙)", "",
+             "여러 지표를 동시에 고려한 규칙이다. 2017~2023년 데이터로만 나무를 키우고, "
+             "그 규칙을 2024~2026년에 그대로 적용했을 때도 상승·하락 쏠림이 유지됐는지 표시했다.", ""]
+    for tf in args.tf:
+        parts.append(mine(tf))
+        parts.append("")
+    (REPORTS / "rules_report.md").write_text("\n".join(parts))
+    print("\n".join(parts))
+
+
+if __name__ == "__main__":
+    main()

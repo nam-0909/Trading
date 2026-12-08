@@ -1,0 +1,102 @@
+import math
+
+import pandas as pd
+import pytest
+
+from coinbot.exchange.brokers import PaperBroker
+from coinbot.live.bot import BotConfig, TradingBot
+
+
+class FakeSource:
+    def refresh(self, now=None):
+        self.now = now
+
+
+class FakePredictor:
+    def __init__(self):
+        self.edges = {}
+        self.natr = 0.01
+
+    def score(self, symbols, source):
+        t = source.now - pd.Timedelta(hours=1)
+        rows = [{"symbol": s, "time": t, "close": 100.0, "natr": self.natr, "valid": True,
+                 "p_dn": 0.0, "p_mid": 0.0, "p_up": 0.0, "edge": self.edges.get(s, 0.0)} for s in symbols]
+        return pd.DataFrame(rows)
+
+
+def make_bot(tmp_path, **kw):
+    cfg = BotConfig(exchange="paper", symbols=["A", "B", "C"], threshold=0.1, max_positions=2,
+                    horizon=3, k_tp=2.0, k_sl=2.0, risk_per_trade=0.01, state_dir=str(tmp_path), **kw)
+    broker = PaperBroker(cash=10_000, fee=0.0, slippage=0.0)
+    for s in cfg.symbols:
+        broker.set_price(s, 100.0)
+    pred = FakePredictor()
+    return TradingBot(cfg, broker, FakeSource(), pred), broker, pred
+
+
+T0 = pd.Timestamp("2024-03-01 10:00", tz="UTC")
+
+
+def test_opens_strongest_signals_within_limits(tmp_path):
+    bot, broker, pred = make_bot(tmp_path)
+    pred.edges = {"A": 0.2, "B": -0.4, "C": 0.15}
+    bot.on_bar_close(T0)
+    pos = bot.state["positions"]
+    assert set(pos) == {"B", "A"}                 # two strongest, max_positions=2
+    assert pos["B"].direction == -1 and pos["A"].direction == 1
+    assert pos["A"].notional == pytest.approx(5000)   # 1% risk / (2 * 1% stop)
+    assert pos["A"].sl == pytest.approx(100 * math.exp(-0.02))
+    assert pos["B"].sl == pytest.approx(100 * math.exp(0.02))
+
+
+def test_stop_and_take_profit_enforced(tmp_path):
+    bot, broker, pred = make_bot(tmp_path)
+    pred.edges = {"A": 0.3, "B": -0.3}
+    bot.on_bar_close(T0)
+    t1 = T0 + pd.Timedelta(hours=1)
+    # A's bar dips through the stop; B's bar falls to the short take-profit
+    bot.check_stops(t1, {"A": (100, 100.5, 97.0, 99), "B": (100, 100.2, 97.5, 98)})
+    assert bot.state["positions"] == {}
+    trades = pd.read_csv(tmp_path / "trades.csv")
+    closes = trades[trades.action == "close"].set_index("symbol")
+    assert closes.loc["A", "reason"] == "stop" and closes.loc["A", "pnl"] < 0
+    assert closes.loc["B", "reason"] == "take_profit" and closes.loc["B", "pnl"] > 0
+
+
+def test_time_exit_after_horizon(tmp_path):
+    bot, broker, pred = make_bot(tmp_path)
+    pred.edges = {"A": 0.3}
+    bot.on_bar_close(T0)
+    pred.edges = {}
+    bot.on_bar_close(T0 + pd.Timedelta(hours=2))
+    assert "A" in bot.state["positions"]
+    bot.on_bar_close(T0 + pd.Timedelta(hours=3))
+    assert "A" not in bot.state["positions"]
+
+
+def test_daily_loss_limit_blocks_new_entries(tmp_path):
+    bot, broker, pred = make_bot(tmp_path, daily_loss_limit=0.05)
+    pred.edges = {"A": 0.3}
+    bot.on_bar_close(T0)
+    broker.cash -= 1000                            # -10% on the day
+    bot.state["positions"].pop("A"); broker.pos.pop("A")
+    pred.edges = {"B": 0.5}
+    bot.on_bar_close(T0 + pd.Timedelta(hours=1))
+    assert "B" not in bot.state["positions"]
+
+
+def test_flatten_file_closes_all_and_halts(tmp_path):
+    bot, broker, pred = make_bot(tmp_path)
+    pred.edges = {"A": 0.3, "B": 0.3}
+    bot.on_bar_close(T0)
+    (tmp_path / "FLATTEN").write_text("")
+    bot.on_bar_close(T0 + pd.Timedelta(hours=1))
+    assert bot.state["positions"] == {} and bot.state["halted"]
+
+
+def test_state_survives_restart(tmp_path):
+    bot, broker, pred = make_bot(tmp_path)
+    pred.edges = {"A": 0.3}
+    bot.on_bar_close(T0)
+    bot2, _, _ = make_bot(tmp_path)
+    assert "A" in bot2.state["positions"] and bot2.state["positions"]["A"].direction == 1
