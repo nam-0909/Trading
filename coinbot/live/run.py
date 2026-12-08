@@ -121,8 +121,26 @@ class PaperPrices:
         return self.b.close(symbol, price)
 
 
+def strategy_warning(tf: str) -> None:
+    p = MODELS / f"strategy_{tf}.json"
+    if not p.exists():
+        log.warning("no %s: using built-in defaults that were never backtested", p)
+        return
+    h = json.loads(p.read_text()).get("_holdout_2024_2026", {})
+    log.info("%s strategy, 2024-26 test: return %+.1f%%, max drawdown %.1f%%, sharpe %.2f, %s trades", tf,
+             100 * (h.get("total_return") or 0), 100 * (h.get("max_drawdown") or 0), h.get("sharpe") or 0,
+             h.get("trades"))
+    stress = ROOT / "data" / f"bt_stress_{tf}.json"
+    if stress.exists():
+        st = json.loads(stress.read_text()).get("slippage 0.10%/side", {})
+        if st.get("total_return", 0) < 0:
+            log.warning("%s strategy LOSES money in the backtest once slippage is 0.10%%/side "
+                        "(%+.1f%%): use it for paper trading only", tf, 100 * st["total_return"])
+
+
 def run_live(args) -> None:
     cfg = load_config(args.config, args.tf)
+    strategy_warning(cfg.tf)
     broker, source = build(cfg, args.live)
     if isinstance(broker, PaperBroker):
         broker = PaperPrices(broker, source, cfg.tf)
@@ -186,8 +204,10 @@ def replay(args) -> dict:
            "final_equity": float(eq.iloc[-1]), "return": float(eq.iloc[-1] / cfg.paper_equity - 1),
            "max_drawdown": float((eq / eq.cummax() - 1).min()), "opened": int((trades.action == "open").sum()) if len(trades) else 0,
            "closed": int(len(closes)), "wins": int((closes.pnl > 0).sum()) if len(closes) else 0}
+    res["model_until"] = str(bot.predictor.meta.get("trained_until"))
     print(json.dumps(res, indent=1))
     eq.to_csv(sd / "equity.csv")
+    (ROOT / "data" / f"replay_{cfg.tf}.json").write_text(json.dumps(res, indent=1, default=str))
     return res
 
 

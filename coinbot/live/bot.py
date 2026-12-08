@@ -37,7 +37,7 @@ class BotConfig:
     exchange: str = "paper"          # paper | binance | coinone
     network: str = "testnet"         # binance only: testnet | live
     data: str = "binance_spot"       # where candles come from: binance_spot | binance_futures | coinone
-    tf: str = "1h"
+    tf: str = "1d"                   # the only timeframe that held up out of sample (reports/backtest_report.md)
     symbols: list | str = field(default_factory=lambda: list(DEFAULT_SYMBOLS))  # or "auto"
     universe_size: int = 80          # symbols="auto": the N most traded USDT pairs, refreshed daily
     min_adv: float = 0.0             # skip entries below this 30-day avg daily traded value (USD)

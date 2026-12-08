@@ -27,6 +27,7 @@ class FakePredictor:
 
 
 def make_bot(tmp_path, **kw):
+    kw.setdefault("tf", "1h")
     cfg = BotConfig(exchange="paper", symbols=["A", "B", "C"], threshold=0.1, max_positions=2,
                     horizon=3, k_tp=2.0, k_sl=2.0, risk_per_trade=0.01, state_dir=str(tmp_path), **kw)
     broker = PaperBroker(cash=10_000, fee=0.0, slippage=0.0)

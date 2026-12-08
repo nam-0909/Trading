@@ -6,6 +6,9 @@ import json
 from coinbot.config import DATA, REPORTS
 
 TF_KO = {"1h": "1시간봉 모델", "4h": "4시간봉 모델", "1d": "1일봉 모델"}
+STRESS_KO = {"as chosen": "선택된 설정 그대로", "slippage 0.10%/side": "슬리피지 0.10%×2",
+             "slippage 0.20%/side": "슬리피지 0.20%×2", "ADV >= $100M": "거래대금 1억달러/일 이상 코인만",
+             "ADV >= $300M": "거래대금 3억달러/일 이상 코인만", "majors only": "주요 15개 코인만"}
 PERIOD_KO = {"selection_2021_2023": "설정 선택 구간 2021~2023", "holdout_2024_2026": "**최종 검증 2024~2026 (미사용 데이터)**",
              "all_2021_2026": "전체 2021~2026"}
 
@@ -48,6 +51,26 @@ def section(r: dict) -> str:
     yr = r["results"]["all_2021_2026"].get("yearly", {})
     if yr:
         lines += ["", "연도별 수익: " + ", ".join(f"{y}년 {pct(v)}" for y, v in sorted(yr.items()))]
+    stress = DATA / f"bt_stress_{tf}.json"
+    if stress.exists():
+        st = json.loads(stress.read_text())
+        lines += ["", "### 스트레스 테스트 (2024~2026, 같은 설정)",
+                  "실제 체결은 백테스트보다 나쁠 수 있다. 슬리피지를 키우거나 거래대금이 큰 코인만 남겨도 버티는지 본다.", "",
+                  "| 조건 | 거래 수 | 총수익 | 최대낙폭 | 샤프 | 연도별 |", "|---|---|---|---|---|---|"]
+        for name, m in st.items():
+            yrs = ", ".join(f"{y}: {pct(v)}" for y, v in sorted(m.get("yearly", {}).items()))
+            lines.append(f"| {STRESS_KO.get(name, name)} | {m['trades']} | {pct(m['total_return'])} | "
+                         f"{pct(m['max_drawdown'])} | {m['sharpe']:.2f} | {yrs} |")
+    rp = DATA / f"replay_{tf}.json"
+    if rp.exists():
+        q = json.loads(rp.read_text())
+        lines += ["", "### 봇 재생 테스트 (실제 봇 코드, 모의계좌)",
+                  f"{q['start'][:10]} ~ {q['end'][:10]} 구간을 **그 이전 데이터로만 학습한 모델**({q.get('model_until', '')[:10]}까지)로 "
+                  "실제 봇 코드(코인 선정 → 특징 계산 → 예측 → 주문 → 손절/익절/시간청산 → 펀딩비)를 하루씩 돌렸다.", "",
+                  f"- 수익률 {pct(q['return'])}, 최대낙폭 {pct(q['max_drawdown'])}, 진입 {q['opened']}회 / 청산 {q['closed']}회, "
+                  f"이긴 거래 {q['wins']}회"]
+        if "backtest_same_period" in q:
+            lines.append(f"- 같은 구간 백테스트(워크포워드 예측): {pct(q['backtest_same_period'])}")
     lines += ["", f"![{tf} 자산 곡선](img/equity_{tf}.png)", "",
               "### 예측이 실제로 맞았나 (2024~2026, 모든 코인-시점)", r["calibration"], ""]
     return "\n".join(lines)
