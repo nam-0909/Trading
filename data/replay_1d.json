@@ -1,0 +1,14 @@
+{
+ "start": "2026-01-01 00:00:00+00:00",
+ "end": "2026-12-08 00:00:00+00:00",
+ "bars": 342,
+ "symbols": "auto (top 80, last: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'ZECUSDT', 'XRPUSDT', 'BNBUSDT', 'NEARUSDT', 'NVDABUSDT', 'HYPEUSDT', 'SOXLBUSDT']...)",
+ "final_equity": 10899.982206388624,
+ "return": 0.08999822063886231,
+ "max_drawdown": -0.09498379720673411,
+ "opened": 102,
+ "closed": 102,
+ "wins": 55,
+ "model_until": "2025-12-20 00:00:00+00:00",
+ "backtest_same_period": 0.104
+}

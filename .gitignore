@@ -1,7 +1,12 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/
+data/*
+!data/models/
+data/models/until_*/
+!data/bt_result_*.json
+!data/bt_stress_*.json
+!data/replay_*.json
 *.log
 .env
 secrets.toml

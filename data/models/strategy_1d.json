@@ -1,0 +1,22 @@
+{
+ "tf": "1d",
+ "horizon": 10,
+ "k_tp": 2.0,
+ "k_sl": 2.0,
+ "threshold": 0.2,
+ "allow_short": true,
+ "max_positions": 3,
+ "symbols": "auto",
+ "min_adv": 20000000.0,
+ "risk_per_trade": 0.01,
+ "max_pos_leverage": 1.0,
+ "max_gross_leverage": 3.0,
+ "_holdout_2024_2026": {
+  "total_return": 0.22968699617424337,
+  "cagr": 0.07413337426899957,
+  "sharpe": 0.7543965853022008,
+  "max_drawdown": -0.13327381394786075,
+  "trades": 325,
+  "win_rate": 0.5692307692307692
+ }
+}
