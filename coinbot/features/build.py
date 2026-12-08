@@ -38,7 +38,7 @@ def bar_close_times(index: pd.DatetimeIndex, tf: str) -> pd.DatetimeIndex:
 def bar_features(df: pd.DataFrame, with_patterns: bool = True) -> pd.DataFrame:
     o, h, l, c = df.open, df.high, df.low, df.close
     qv = df.quote_volume
-    f = pd.DataFrame(index=df.index)
+    f: dict = {}   # columns gathered in a dict and framed once: inserting one by one is slow
     a = ta.atr(h, l, c, 14)
     natr = a / c
     f["natr"] = natr
@@ -102,6 +102,7 @@ def bar_features(df: pd.DataFrame, with_patterns: bool = True) -> pd.DataFrame:
     f["lower_wick"] = (np.minimum(o, c) - l) / rng
     f["clv"] = ((c - l) - (h - c)) / rng
     f["div_rsi"] = ta.divergence(l, h, f["rsi14"])
+    f = pd.DataFrame(f, index=df.index)
     if with_patterns:
         f = f.join(candle_patterns(df, emas[50], emas[200]))
     f = f.replace([np.inf, -np.inf], np.nan)
