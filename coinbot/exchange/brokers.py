@@ -99,6 +99,9 @@ class BinanceFuturesBroker:
     def last_price(self, symbol: str) -> float:
         return self.c.mark_price(symbol)
 
+    def tradable(self, symbol: str) -> bool:
+        return symbol in self.c.perpetuals()
+
     def equity(self) -> float:
         b = self.c.balance_usdt()
         return b["balance"] + b["unrealized"]

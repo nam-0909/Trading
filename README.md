@@ -85,6 +85,7 @@ python -m coinbot.backtest.run --tf 1d 4h 1h          # 설정 선택 + 최종 �
 ### 리스크 관리 기본값
 | 항목 | 기본값 | 의미 |
 |---|---|---|
+| symbols | `"auto"` 또는 목록 | auto: 매일 거래대금 상위 80개(선물 상장 코인만) 중 최근 30일 하루 평균 거래대금 2천만 달러 이상만 진입 — 백테스트와 같은 조건 |
 | risk_per_trade | 1% | 손절 한 번에 잃는 돈 = 자산의 1% (포지션 크기는 손절폭으로 역산) |
 | max_positions | 3~4 | 동시 보유 코인 수 |
 | max_pos_leverage / max_gross_leverage | 1배 / 2~3배 | 실제 노출 한도 |
@@ -92,7 +93,9 @@ python -m coinbot.backtest.run --tf 1d 4h 1h          # 설정 선택 + 최종 �
 | daily_loss_limit | 5% | 하루 손실 한도 도달 시 그날 신규 진입 중단 |
 | max_drawdown_stop | 20% | 고점 대비 손실 한도 도달 시 전부 청산 후 정지 |
 
-거래소에 손절(STOP_MARKET)/익절(TAKE_PROFIT_MARKET) 주문을 걸고, 봇도 가격을 직접 감시해 이중으로 청산한다.
+`python -m coinbot.backtest.run` 이 시간대별로 고른 설정을 `data/models/strategy_<tf>.json` 에 써 두고, 봇은 그 값을 기본으로 쓴다
+(`config/bot.toml` 에 적은 값이 우선). 거래소에 손절(STOP_MARKET)/익절(TAKE_PROFIT_MARKET) 주문을 걸고, 봇도 가격을 직접 감시해 이중으로 청산한다.
+모의계좌는 8시간마다(00/08/16시 UTC) 펀딩비도 정산한다.
 
 ### 알아둘 점
 - 바이낸스 실거래 API(api.binance.com, fapi.binance.com)는 미국 등 일부 지역에서 막혀 있다. 봇은 접속 가능한 지역의 PC/서버에서 돌려야 한다.

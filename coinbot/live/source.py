@@ -10,7 +10,9 @@ import logging
 import pandas as pd
 import requests
 
-from coinbot.data.store import load_bars, load_fng, load_funding
+from coinbot.config import DATA
+from coinbot.data.store import available, load_bars, load_fng, load_funding
+from coinbot.data.universe import filter_usdt_symbols
 from coinbot.features.build import bar_close_times, btc_features
 
 log = logging.getLogger(__name__)
@@ -51,6 +53,21 @@ class LiveSource:
             self._cache[key] = closed_only(df, tf, self.now)
         return self._cache[key]
 
+    def prefetch(self, symbols: list[str], tfs: tuple[str, ...], workers: int = 8) -> None:
+        """Download candles for many coins in parallel (the bot scores up to ~80 coins per bar)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def get(job):
+            try:
+                self.bars(*job)
+            except Exception as exc:
+                log.warning("candles %s %s unavailable: %s", job[0], job[1], exc)
+
+        jobs = [(s, tf) for s in dict.fromkeys(["BTCUSDT", *symbols]) for tf in tfs
+                if ("bars", s, tf) not in self._cache]
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(get, jobs))
+
     def btc(self, tf: str):
         key = ("btc", tf)
         if key not in self._cache:
@@ -83,6 +100,15 @@ class LiveSource:
 
     def last_price(self, symbol: str, tf: str) -> float:
         return float(self.bars(symbol, tf).close.iloc[-1])
+
+    def candidates(self, n: int) -> list[str]:
+        """The n most traded USDT coins over the last 24h that also have a perpetual contract."""
+        if self.provider == "coinone":
+            raise ValueError("symbols='auto' is for Binance; list coins explicitly for Coinone")
+        vol = self.futures.tickers_24h(spot=self.provider == "binance_spot")
+        perps = self.futures.perpetuals()
+        syms = [s for s in filter_usdt_symbols(list(vol)) if s in perps]
+        return sorted(syms, key=lambda s: -vol[s])[:n]
 
     def ticker(self, symbol: str) -> float:
         """Current traded price (not the last closed candle)."""
@@ -131,6 +157,26 @@ class ReplaySource:
     def fng(self) -> pd.Series | None:
         s = load_fng()
         return s[s.index + pd.Timedelta(days=1) <= self.now].iloc[-60:]
+
+    def candidates(self, n: int) -> list[str]:
+        """Point-in-time: the n coins with the most traded value over the 30 days before 'now'."""
+        if not hasattr(self, "_daily"):
+            rank = DATA / "liquidity_rank.csv"
+            if rank.exists():
+                r = pd.read_csv(rank)
+                syms = r[~r.stable.astype(bool)].symbol.tolist()
+            else:
+                syms = available("spot", "1h")
+            self._daily = {}
+            for s in filter_usdt_symbols(syms):
+                try:
+                    self._daily[s] = load_bars(s, "1d", self.market).quote_volume
+                except FileNotFoundError:
+                    continue
+        lo = self.now - pd.Timedelta(days=31)
+        adv = {s: q[(q.index >= lo) & (q.index < self.now - pd.Timedelta(days=1))].sum()
+               for s, q in self._daily.items()}
+        return [s for s, v in sorted(adv.items(), key=lambda kv: -kv[1]) if v > 0][:n]
 
     def funding(self, symbol: str) -> pd.Series | None:
         s = load_funding(symbol)

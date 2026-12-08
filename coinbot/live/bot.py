@@ -38,7 +38,9 @@ class BotConfig:
     network: str = "testnet"         # binance only: testnet | live
     data: str = "binance_spot"       # where candles come from: binance_spot | binance_futures | coinone
     tf: str = "1h"
-    symbols: list = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
+    symbols: list | str = field(default_factory=lambda: list(DEFAULT_SYMBOLS))  # or "auto"
+    universe_size: int = 80          # symbols="auto": the N most traded USDT pairs, refreshed daily
+    min_adv: float = 0.0             # skip entries below this 30-day avg daily traded value (USD)
     threshold: float = 0.15
     k_tp: float = 2.0
     k_sl: float = 2.0
@@ -195,6 +197,23 @@ class TradingBot:
                                 pos.direction * pos.qty * (px - pos.entry))
 
     # ---------- entries ----------
+    def universe(self, now: pd.Timestamp) -> list[str]:
+        if self.cfg.symbols != "auto":
+            return list(self.cfg.symbols)
+        day = str(now.normalize())
+        if self.state.get("universe_day") != day or not self.state.get("universe"):
+            try:
+                cands = self.source.candidates(self.cfg.universe_size)
+                tradable = getattr(self.broker, "tradable", None)
+                if tradable is not None:
+                    cands = [s for s in cands if tradable(s)]
+                if cands:
+                    self.state["universe"], self.state["universe_day"] = cands, day
+                    log.info("universe: %d symbols (%s ...)", len(cands), ",".join(cands[:8]))
+            except Exception:
+                log.exception("universe refresh failed; keeping the previous list")
+        return list(self.state.get("universe") or DEFAULT_SYMBOLS)
+
     def on_bar_close(self, now: pd.Timestamp) -> pd.DataFrame:
         cfg = self.cfg
         self.source.refresh(now)
@@ -202,13 +221,15 @@ class TradingBot:
         if getattr(self.broker, "reconcile", False):
             self._sync_with_exchange(now)
         allowed = self._risk_update(now)
-        scores = self.predictor.score(cfg.symbols, self.source)
+        scores = self.predictor.score(self.universe(now), self.source)
         self.state["last_bar"] = str(now)
         if not allowed or scores.empty:
             self.save()
             return scores
         scores = scores[scores.valid.astype(bool)]
         scores = scores[scores.time + self.step == now]   # only coins whose latest bar just closed
+        if cfg.min_adv > 0 and "adv_usd" in scores:
+            scores = scores[scores.adv_usd >= cfg.min_adv]  # same liquidity floor as the backtest
         cand = scores[(scores.edge > cfg.threshold) | (cfg.allow_short & (scores.edge < -cfg.threshold))]
         cand = cand.reindex(cand.edge.abs().sort_values(ascending=False).index)
         equity = self.broker.equity()
@@ -249,12 +270,29 @@ class TradingBot:
         t = now - pd.Timedelta(seconds=self.cfg.bar_delay_seconds)
         return t.floor(self.step)
 
+    def settle_funding(self, now: pd.Timestamp) -> None:
+        """Charge perpetual funding at 00/08/16 UTC. The exchange does this itself; the paper
+        book needs it done here (BinanceFuturesBroker/CoinoneSpotBroker ignore the call)."""
+        slot = now.floor("8h")
+        last = self.state.get("funding_slot")
+        self.state["funding_slot"] = str(slot)
+        if last is None or not self.state["positions"]:
+            return
+        n = int((slot - pd.Timestamp(last)) / pd.Timedelta(hours=8))
+        if n <= 0:
+            return
+        for s in self.state["positions"]:
+            fr = self.source.funding(s)
+            rate = float(fr.iloc[-1]) if fr is not None and len(fr) else 0.0001
+            self.broker.apply_funding(s, rate * n)
+
     def run_forever(self) -> None:
         log.info("bot started: exchange=%s network=%s tf=%s symbols=%s", self.cfg.exchange,
                  self.cfg.network, self.cfg.tf, ",".join(self.cfg.symbols))
         while True:
             now = pd.Timestamp.now(tz="UTC")
             try:
+                self.settle_funding(now)
                 bar = self.latest_closed_bar(now)
                 if self.state["last_bar"] is None or bar > pd.Timestamp(self.state["last_bar"]):
                     scores = self.on_bar_close(bar)

@@ -129,6 +129,20 @@ class BinanceFutures:
                                            "endTime": end_time}, base=SPOT_BASE if spot else None)
         return klines_to_frame(rows)
 
+    def tickers_24h(self, spot: bool = False) -> dict[str, float]:
+        """symbol -> traded value (quote volume) over the last 24 hours."""
+        path = "/api/v3/ticker/24hr" if spot else "/fapi/v1/ticker/24hr"
+        rows = self._request("GET", path, base=SPOT_BASE if spot else None)
+        return {r["symbol"]: float(r["quoteVolume"]) for r in rows}
+
+    def perpetuals(self) -> set[str]:
+        """USDT-margined perpetual contracts that are currently trading."""
+        if not hasattr(self, "_perps"):
+            self._perps = {s["symbol"] for s in self.exchange_info()["symbols"]
+                           if s.get("contractType") == "PERPETUAL" and s.get("quoteAsset") == "USDT"
+                           and s.get("status") == "TRADING"}
+        return self._perps
+
     def funding_history(self, symbol: str, limit: int = 100) -> pd.Series:
         rows = self._request("GET", "/fapi/v1/fundingRate", {"symbol": symbol, "limit": limit})
         if not rows:

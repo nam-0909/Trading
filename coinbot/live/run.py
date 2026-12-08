@@ -157,7 +157,7 @@ def replay(args) -> dict:
     for now in times:
         source.refresh(now)
         quotes = {}
-        for s in cfg.symbols:
+        for s in set(bot.universe(now)) | set(bot.state["positions"]):
             try:
                 b = source.bars(s, cfg.tf)
             except FileNotFoundError:
@@ -168,15 +168,18 @@ def replay(args) -> dict:
                 quotes[s] = (float(last.open), float(last.high), float(last.low), float(last.close))
         bot.check_stops(now, quotes)          # the bar that just closed may have hit a stop
         bot.on_bar_close(now)                  # then time exits and new entries at the close
-        if now.hour % 8 == 0:
+        settlements = max(bot.step // pd.Timedelta(hours=8), 1)   # 1d bar = 3 funding settlements
+        if bot.step >= pd.Timedelta(hours=8) or now.hour % 8 == 0:
             for s in list(broker.pos):
                 fr = source.funding(s)
-                broker.apply_funding(s, float(fr.iloc[-1]) if fr is not None and len(fr) else 0.0001)
+                rate = float(fr.iloc[-1]) if fr is not None and len(fr) else 0.0001
+                broker.apply_funding(s, rate * settlements)
         equity.append((now, broker.equity()))
     eq = pd.Series(dict(equity))
     trades = pd.read_csv(sd / "trades.csv") if (sd / "trades.csv").exists() else pd.DataFrame()
     closes = trades[trades.action == "close"] if len(trades) else trades
-    res = {"start": str(start), "end": str(end), "bars": len(times), "symbols": cfg.symbols,
+    res = {"start": str(start), "end": str(end), "bars": len(times),
+           "symbols": cfg.symbols if cfg.symbols != "auto" else f"auto (top {cfg.universe_size}, last: {bot.state.get('universe', [])[:10]}...)",
            "final_equity": float(eq.iloc[-1]), "return": float(eq.iloc[-1] / cfg.paper_equity - 1),
            "max_drawdown": float((eq / eq.cummax() - 1).min()), "opened": int((trades.action == "open").sum()) if len(trades) else 0,
            "closed": int(len(closes)), "wins": int((closes.pnl > 0).sum()) if len(closes) else 0}

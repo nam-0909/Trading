@@ -140,7 +140,22 @@ def run(tf: str) -> dict:
     out = {"tf": tf, "strategy": strategy, "results": res, "calibration": calibration(period(pred, "time", *HOLD)),
            "top_grid": grid_df.sort_values("sel_sharpe", ascending=False).head(8).to_dict("records")}
     (DATA / f"bt_result_{tf}.json").write_text(json.dumps(out, indent=1, default=str))
+    write_strategy(tf, horizon, chosen, uni, res["holdout_2024_2026"]["metrics"])
     return out
+
+
+def write_strategy(tf: str, horizon: int, chosen: dict, uni: str, holdout: dict) -> None:
+    """The settings the bot loads for this timeframe (coinbot/live/run.py: load_config)."""
+    base = BTConfig()
+    strat = {"tf": tf, "horizon": horizon, **chosen,
+             "symbols": list(MAJORS) if uni == "majors" else "auto",
+             "min_adv": base.min_adv, "risk_per_trade": base.risk_per_trade,
+             "max_pos_leverage": base.max_pos_leverage, "max_gross_leverage": base.max_gross_leverage,
+             "_holdout_2024_2026": {k: holdout.get(k) for k in ("total_return", "cagr", "sharpe",
+                                                                 "max_drawdown", "trades", "win_rate")}}
+    MODELS.mkdir(parents=True, exist_ok=True)
+    (MODELS / f"strategy_{tf}.json").write_text(json.dumps(strat, indent=1, default=float))
+    log.info("[%s] bot settings -> %s", tf, MODELS / f"strategy_{tf}.json")
 
 
 def plot_curve(curve: pd.Series, tf: str, start: str) -> None:

@@ -6,15 +6,18 @@ network  = "testnet"        # binance 전용: testnet(가짜돈) | live(실제�
 data     = "binance_spot"   # 차트를 가져올 곳: binance_spot(학습과 동일) | binance_futures | coinone
 tf       = "1d"             # 모델 시간대: 1h | 4h | 1d (models/lgbm_<tf>.txt 가 있어야 함)
 
-# symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]   # 매매할 코인 (생략 시 전략 파일/기본값)
+# symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]   # 매매할 코인 (생략 시 전략 파일 값)
+# symbols = "auto"          # 매일 거래대금 상위 universe_size 개 코인(선물 상장된 것만)을 자동 선택
+# universe_size = 80
+# min_adv = 20000000        # 최근 30일 하루 평균 거래대금이 2천만 달러 미만인 코인은 진입 안 함
 # threshold = 0.2           # 신호 문턱: P(상승)-P(하락) 이 이 값보다 크면 롱, -값보다 작으면 숏
 # allow_short = true
 
-# --- 리스크 관리 ---
-risk_per_trade     = 0.01   # 손절 1회에 잃는 돈 = 자산의 1%
-max_positions      = 4      # 동시에 들고 있을 최대 코인 수
-max_pos_leverage   = 1.0    # 한 코인 포지션 크기 상한 = 자산의 1배
-max_gross_leverage = 2.0    # 전체 포지션 합 상한 = 자산의 2배
+# --- 리스크 관리 ---  (주석 처리된 값은 백테스트로 검증한 전략 파일 값을 그대로 씀)
+# risk_per_trade     = 0.01   # 손절 1회에 잃는 돈 = 자산의 1%
+# max_positions      = 3      # 동시에 들고 있을 최대 코인 수
+# max_pos_leverage   = 1.0    # 한 코인 포지션 크기 상한 = 자산의 1배
+# max_gross_leverage = 3.0    # 전체 포지션 합 상한 = 자산의 3배
 exchange_leverage  = 5      # 거래소에 설정할 레버리지(격리 마진). 실제 노출은 위 두 값이 결정
 daily_loss_limit   = 0.05   # 하루 -5% 이면 그날은 신규 진입 중단
 max_drawdown_stop  = 0.20   # 고점 대비 -20% 이면 전부 청산하고 정지
