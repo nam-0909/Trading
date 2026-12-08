@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import time
 
 import lightgbm as lgb
@@ -28,7 +29,8 @@ NON_FEATURES = {"symbol", "time", "open", "high", "low", "close", "quote_volume"
                 "y_tb", "y_bars", "y_z"}
 PARAMS = dict(objective="multiclass", num_class=3, learning_rate=0.03, num_leaves=63,
               min_data_in_leaf=400, feature_fraction=0.6, bagging_fraction=0.7, bagging_freq=1,
-              lambda_l2=10.0, max_bin=127, verbose=-1, num_threads=4, seed=7)
+              lambda_l2=10.0, max_bin=127, verbose=-1, seed=7,
+              num_threads=int(os.environ.get("COINBOT_THREADS", os.cpu_count() or 4)))
 SUBSAMPLE = {"1h": 3, "4h": 1, "1d": 1}  # overlapping labels: keep every k-th bar for training
 
 

@@ -84,6 +84,8 @@ class TradingBot:
         self.trades_path = self.dir / "trades.csv"
         self.state = self._load_state()
         self.step = TF_DELTA[cfg.tf]
+        if self.state.get("book") and hasattr(broker, "restore_book"):
+            broker.restore_book(self.state["book"])  # paper / Coinone keep their own book
 
     # ---------- persistence ----------
     def _load_state(self) -> dict:
@@ -97,6 +99,8 @@ class TradingBot:
     def save(self) -> None:
         st = dict(self.state)
         st["positions"] = {k: asdict(v) for k, v in self.state["positions"].items()}
+        if hasattr(self.broker, "book"):
+            st["book"] = self.broker.book()
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(st, indent=1, default=str))
         tmp.replace(self.state_path)
@@ -136,10 +140,15 @@ class TradingBot:
 
     # ---------- exits ----------
     def _close(self, symbol: str, now, reason: str, price: float | None = None) -> None:
-        pos = self.state["positions"].pop(symbol, None)
+        pos = self.state["positions"].get(symbol)
         if pos is None:
             return
-        fill = self.broker.close(symbol, price)
+        try:
+            fill = self.broker.close(symbol, price)
+        except Exception:
+            log.exception("close %s failed; will retry", symbol)
+            return
+        self.state["positions"].pop(symbol, None)
         px = fill.price if fill else (price or pos.entry)
         pnl = pos.direction * pos.qty * (px - pos.entry)
         self._log_trade(now, symbol, "close", -pos.direction, pos.qty, px, reason, pnl)
@@ -178,6 +187,8 @@ class TradingBot:
         for s in list(self.state["positions"]):
             if s not in live:
                 pos = self.state["positions"].pop(s)
+                if hasattr(self.broker, "forget"):
+                    self.broker.forget(s)
                 px = self.broker.last_price(s)
                 reason = "exchange_tp" if pos.direction * (px - pos.entry) > 0 else "exchange_sl"
                 self._log_trade(now, s, "closed_on_exchange", -pos.direction, pos.qty, px, reason,
@@ -215,7 +226,11 @@ class TradingBot:
             notional = min(notional, equity * cfg.max_gross_leverage - gross)
             if notional < equity * 0.01:
                 continue
-            fill = self.broker.open(r.symbol, d, notional, cfg.k_tp * float(r.natr), sl_dist)
+            try:
+                fill = self.broker.open(r.symbol, d, notional, cfg.k_tp * float(r.natr), sl_dist)
+            except Exception:
+                log.exception("open %s failed; skipping it this bar", r.symbol)
+                continue
             if fill is None:
                 continue
             deadline = now + self.step * cfg.horizon

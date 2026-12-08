@@ -114,7 +114,8 @@ def run(tf: str) -> dict:
         oc = oc[oc.symbol.isin(MAJORS)]
     cfg = BTConfig(tf=tf, horizon=horizon, **chosen)
     res = {}
-    for name, (a, b) in (("selection_2021_2023", SEL), ("holdout_2024_2026", HOLD), ("all_2021_2026", (SEL[0], None))):
+    for name, (a, b) in (("selection_2021_2023", SEL), ("holdout_2024_2026", HOLD),
+                         ("all_2021_2026", (SEL[0], None))):
         tk, curve = run_portfolio(period(oc, "entry_time", a, b), cfg)
         m = metrics(tk, curve, cfg.initial_equity)
         bh, _ = btc_buy_hold(a, b)
@@ -125,6 +126,15 @@ def run(tf: str) -> dict:
         if name == "all_2021_2026":
             curve.to_csv(DATA / f"bt_curve_{tf}.csv")
             plot_curve(curve, tf, a)
+    ladder = []
+    hold = period(oc, "entry_time", *HOLD)
+    for risk, gross in ((0.005, 2.0), (0.01, 3.0), (0.02, 3.0), (0.03, 4.0), (0.05, 5.0)):
+        c2 = BTConfig(tf=tf, horizon=horizon, **chosen, risk_per_trade=risk, max_gross_leverage=gross,
+                      max_pos_leverage=gross / 2)
+        tk, curve = run_portfolio(hold, c2)
+        m = metrics(tk, curve, c2.initial_equity)
+        ladder.append({"risk_per_trade": risk, "max_gross_leverage": gross, **m})
+    res["risk_ladder_holdout"] = ladder
     strategy = {"tf": tf, "horizon": horizon, **chosen, "universe": uni,
                 "symbols": list(MAJORS) if uni == "majors" else None}
     out = {"tf": tf, "strategy": strategy, "results": res, "calibration": calibration(period(pred, "time", *HOLD)),

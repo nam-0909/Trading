@@ -60,12 +60,21 @@ def mine(tf: str, depth: int = 4, min_leaf_frac: float = 0.01) -> str:
         r["edge_is"] = r["up_is"] - r["dn_is"] - (base["is"][0] - base["is"][1])
         r["edge_oos"] = r["up_oos"] - r["dn_oos"] - (base["oos"][0] - base["oos"][1])
         rows.append(r)
-    t = pd.DataFrame(rows).sort_values("edge_is", ascending=False)
+    t = pd.DataFrame(rows)
+    t["abs_is"] = t.up_is - t.dn_is
+    t = t.sort_values("abs_is", ascending=False)
     lines = [f"### {tf} 조합 규칙 (결정트리 깊이 {depth}, 2017~2023에서 학습 → 2024~2026에서 검증)", "",
              "| 규칙 | 2017~23 상승/하락 (표본) | 2024~26 상승/하락 (표본) | 검증 |", "|---|---|---|---|"]
     for r in t.itertuples():
-        same = np.sign(r.edge_is) == np.sign(r.edge_oos) and abs(r.edge_oos) > 0.02
-        verdict = ("유지 ✅" if same else "무너짐 ❌") if abs(r.edge_is) > 0.03 else "중립"
+        a_is, a_oos = r.up_is - r.dn_is, r.up_oos - r.dn_oos
+        if abs(a_is) < 0.05:
+            verdict = "중립(쏠림 없음)"
+        elif r.n_oos < 300:
+            verdict = "검증 표본 부족"
+        elif np.sign(a_oos) == np.sign(a_is) and abs(a_oos) > 0.02:
+            verdict = ("상승 규칙 유지 ✅" if a_is > 0 else "하락 규칙 유지 ✅")
+        else:
+            verdict = ("상승 규칙 무너짐 ❌" if a_is > 0 else "하락 규칙 무너짐 ❌")
         lines.append(f"| {r.rule} | {pct(r.up_is)} / {pct(r.dn_is)} ({r.n_is:,}) | "
                      f"{pct(r.up_oos)} / {pct(r.dn_oos)} ({r.n_oos:,}) | {verdict} |")
     lines.append(f"| *(기준)* | {pct(base['is'][0])} / {pct(base['is'][1])} | "

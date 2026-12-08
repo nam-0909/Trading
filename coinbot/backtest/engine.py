@@ -51,11 +51,16 @@ class BTConfig:
 
 
 @njit(cache=True)
-def _simulate_exit(open_, high, low, close, i, direction, tp_px, sl_px, horizon):
-    """Returns (exit_index, exit_price, reason) reason: 1 tp, -1 sl, 0 time."""
+def _simulate_exit(open_, high, low, close, i, direction, tp_px, sl_px, horizon, gap_after=None):
+    """Returns (exit_index, exit_price, reason) reason: 1 tp, -1 sl, 0 time, 2 trading halt.
+
+    gap_after[k] marks a hole in the data after bar k (delisting, halt, relaunch): the
+    position is closed at that bar's close instead of jumping across the hole."""
     n = close.shape[0]
     last = min(n - 1, i + horizon)
     for j in range(i + 1, last + 1):
+        if gap_after is not None and gap_after[j - 1]:
+            return j - 1, close[j - 1], 2
         if direction > 0:
             if open_[j] <= sl_px:
                 return j, open_[j], -1
@@ -78,7 +83,7 @@ def _simulate_exit(open_, high, low, close, i, direction, tp_px, sl_px, horizon)
 
 
 @njit(cache=True)
-def _simulate_batch(open_, high, low, close, idx, direction, natr, k_tp, k_sl, slip, horizon):
+def _simulate_batch(open_, high, low, close, idx, direction, natr, k_tp, k_sl, slip, horizon, gap_after):
     m = idx.shape[0]
     exit_i = np.empty(m, dtype=np.int64)
     entry_px = np.empty(m)
@@ -90,7 +95,7 @@ def _simulate_batch(open_, high, low, close, idx, direction, natr, k_tp, k_sl, s
         e = close[i] * (1 + d * slip)
         tp = e * np.exp(d * k_tp * natr[q])
         sl = e * np.exp(-d * k_sl * natr[q])
-        j, px, r = _simulate_exit(open_, high, low, close, i, d, tp, sl, horizon)
+        j, px, r = _simulate_exit(open_, high, low, close, i, d, tp, sl, horizon, gap_after)
         exit_i[q] = j
         entry_px[q] = e
         exit_px[q] = px * (1 - d * slip)
@@ -112,9 +117,11 @@ def trade_outcomes(signals: pd.DataFrame, cfg: BTConfig) -> pd.DataFrame:
             continue
         o, h, l, c = (bars[x].to_numpy(np.float64) for x in ("open", "high", "low", "close"))
         d = g["dir"].to_numpy(np.int64)
+        dt = np.diff(idx.as_unit("ns").asi8)
+        gap_after = np.r_[dt > 2 * step.value if cfg.tf != "1d" else dt > 3 * step.value, False]
         ex_i, en_px, ex_px, reason = _simulate_batch(o, h, l, c, pos.astype(np.int64), d,
                                                      g["natr"].to_numpy(np.float64), cfg.k_tp, cfg.k_sl,
-                                                     cfg.slippage, cfg.horizon)
+                                                     cfg.slippage, cfg.horizon, gap_after)
         t_entry = idx[pos] + step
         t_exit = idx[ex_i] + step
         gross = d * (ex_px / en_px - 1)

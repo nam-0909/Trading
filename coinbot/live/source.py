@@ -84,6 +84,16 @@ class LiveSource:
     def last_price(self, symbol: str, tf: str) -> float:
         return float(self.bars(symbol, tf).close.iloc[-1])
 
+    def ticker(self, symbol: str) -> float:
+        """Current traded price (not the last closed candle)."""
+        if self.provider == "coinone":
+            return self.coinone.ticker(symbol.removesuffix("USDT"))["last"]
+        if self.provider == "binance_futures":
+            return self.futures.mark_price(symbol)
+        r = self.futures._request("GET", "/api/v3/ticker/price", {"symbol": symbol},
+                                  base="https://api.binance.com")
+        return float(r["price"])
+
 
 class ReplaySource:
     """Archive data cut at a moving 'now', with the same history length the live API returns."""

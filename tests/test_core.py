@@ -144,6 +144,11 @@ def test_exit_simulation_stop_first_and_gaps():
     j, px, reason = _simulate_exit(np.full(4, 100.0), np.full(4, 100.5), np.full(4, 99.5), np.full(4, 100.0),
                                    0, 1, 105.0, 95.0, 2)
     assert (j, reason) == (2, 0)
+    # a hole in the data (delisting/relaunch) closes the trade before it, never across it
+    gap = np.array([False, True, False, False])
+    j, px, reason = _simulate_exit(o, np.full(4, 100.5), np.full(4, 99.5), np.array([100, 99, 5000, 5000.0]),
+                                   0, -1, 90.0, 110.0, 5, gap)
+    assert (j, px, reason) == (1, 99.0, 2)
 
 
 def test_portfolio_limits_and_compounding():
@@ -211,3 +216,16 @@ def test_gap_mask():
         pd.date_range("2024-01-05", periods=10, freq="1h", tz="UTC"))
     ok = gap_mask(idx, "1h", warmup=3)
     assert ok.tolist() == [False] * 3 + [True] * 7 + [False] * 3 + [True] * 7
+
+
+def test_live_source_drops_forming_candle():
+    from coinbot.live.source import closed_only
+    idx = pd.date_range("2024-01-01 00:00", periods=3, freq="1h", tz="UTC")
+    df = pd.DataFrame({"close": [1.0, 2.0, 3.0]}, index=idx)
+    now = pd.Timestamp("2024-01-01 02:30", tz="UTC")       # the 02:00 candle is still forming
+    assert list(closed_only(df, "1h", now).close) == [1.0, 2.0]
+    assert list(closed_only(df, "1h", pd.Timestamp("2024-01-01 03:00", tz="UTC")).close) == [1.0, 2.0, 3.0]
+    w = pd.DataFrame({"close": [1.0, 2.0]}, index=pd.DatetimeIndex(["2024-01-01", "2024-01-08"], tz="UTC"))
+    assert list(closed_only(w, "1w", pd.Timestamp("2024-01-10", tz="UTC")).close) == [1.0]
+    m = pd.DataFrame({"close": [1.0, 2.0]}, index=pd.DatetimeIndex(["2024-01-01", "2024-02-01"], tz="UTC"))
+    assert list(closed_only(m, "1M", pd.Timestamp("2024-02-15", tz="UTC")).close) == [1.0]

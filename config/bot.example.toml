@@ -1,0 +1,23 @@
+# 복사해서 config/bot.toml 로 저장한 뒤 수정하세요. (값을 비워두면 백테스트가 고른 설정 models/strategy_<tf>.json 을 씁니다)
+# API 키는 여기에 쓰지 말고 환경변수 또는 config/secrets.toml(깃에 올라가지 않음)에 넣으세요.
+
+exchange = "paper"          # paper(모의) | binance(바이낸스 선물) | coinone(코인원 현물, 롱만 가능)
+network  = "testnet"        # binance 전용: testnet(가짜돈) | live(실제돈, 실행 시 --live 도 필요)
+data     = "binance_spot"   # 차트를 가져올 곳: binance_spot(학습과 동일) | binance_futures | coinone
+tf       = "1d"             # 모델 시간대: 1h | 4h | 1d (models/lgbm_<tf>.txt 가 있어야 함)
+
+# symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]   # 매매할 코인 (생략 시 전략 파일/기본값)
+# threshold = 0.2           # 신호 문턱: P(상승)-P(하락) 이 이 값보다 크면 롱, -값보다 작으면 숏
+# allow_short = true
+
+# --- 리스크 관리 ---
+risk_per_trade     = 0.01   # 손절 1회에 잃는 돈 = 자산의 1%
+max_positions      = 4      # 동시에 들고 있을 최대 코인 수
+max_pos_leverage   = 1.0    # 한 코인 포지션 크기 상한 = 자산의 1배
+max_gross_leverage = 2.0    # 전체 포지션 합 상한 = 자산의 2배
+exchange_leverage  = 5      # 거래소에 설정할 레버리지(격리 마진). 실제 노출은 위 두 값이 결정
+daily_loss_limit   = 0.05   # 하루 -5% 이면 그날은 신규 진입 중단
+max_drawdown_stop  = 0.20   # 고점 대비 -20% 이면 전부 청산하고 정지
+
+paper_equity = 10000        # 모의계좌 시작 금액(USDT)
+state_dir    = "state"      # 포지션/거래기록 저장 폴더. 여기에 STOP 파일 → 신규진입 중단, FLATTEN 파일 → 전부 청산 후 정지

@@ -98,5 +98,10 @@ def test_state_survives_restart(tmp_path):
     bot, broker, pred = make_bot(tmp_path)
     pred.edges = {"A": 0.3}
     bot.on_bar_close(T0)
-    bot2, _, _ = make_bot(tmp_path)
+    cash = broker.cash
+    bot2, broker2, _ = make_bot(tmp_path)
     assert "A" in bot2.state["positions"] and bot2.state["positions"]["A"].direction == 1
+    assert "A" in broker2.pos and broker2.cash == pytest.approx(cash)   # paper book restored
+    broker2.set_price("A", 110.0)
+    bot2._close("A", T0 + pd.Timedelta(hours=1), "manual")
+    assert broker2.cash > cash                                          # the restored position really closed

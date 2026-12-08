@@ -106,10 +106,7 @@ class PaperPrices:
         return getattr(self.b, name)
 
     def last_price(self, symbol: str) -> float:
-        if self.src.provider == "binance_futures" and self.src.futures:
-            px = self.src.futures.mark_price(symbol)
-        else:
-            px = self.src.last_price(symbol, self.tf)
+        px = self.src.ticker(symbol)
         self.b.set_price(symbol, px)
         return px
 

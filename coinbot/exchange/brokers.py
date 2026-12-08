@@ -76,6 +76,13 @@ class PaperBroker:
         if p:
             self.cash -= p["qty"] * self.prices.get(symbol, p["entry"]) * rate
 
+    def book(self) -> dict:
+        return {"cash": self.cash, "pos": self.pos}
+
+    def restore_book(self, book: dict) -> None:
+        self.cash = book.get("cash", self.cash)
+        self.pos = {k: dict(v) for k, v in book.get("pos", {}).items()}
+
 
 class BinanceFuturesBroker:
     """USDⓈ-M perpetuals, isolated margin. Places exchange-side stop-loss and take-profit
@@ -108,6 +115,7 @@ class BinanceFuturesBroker:
 
     def open(self, symbol: str, direction: int, notional: float, tp_dist: float, sl_dist: float) -> Fill | None:
         self._prepare(symbol)
+        self.c.cancel_all(symbol)  # no stale stop/take-profit from an earlier position may survive
         rules = self.c.rules(symbol)
         mark = self.c.mark_price(symbol)
         qty = qty_for_notional(rules, notional, mark)
@@ -144,6 +152,10 @@ class BinanceFuturesBroker:
 
     def apply_funding(self, symbol: str, rate: float) -> None:  # settled by the exchange
         pass
+
+    def forget(self, symbol: str) -> None:
+        """Position already gone on the exchange: drop its leftover protective orders."""
+        self.c.cancel_all(symbol)
 
 
 class CoinoneSpotBroker:
@@ -196,3 +208,9 @@ class CoinoneSpotBroker:
 
     def apply_funding(self, symbol: str, rate: float) -> None:
         pass
+
+    def book(self) -> dict:
+        return {"pos": self.pos}
+
+    def restore_book(self, book: dict) -> None:
+        self.pos = {k: dict(v) for k, v in book.get("pos", {}).items()}
