@@ -36,16 +36,29 @@ def leaf_rules(tree: DecisionTreeClassifier, feats: list[str]) -> dict[int, list
     return out
 
 
+STRIDE = {"1h": 3, "4h": 1, "1d": 1}   # every k-th hourly bar per coin: same statistics, a third of the memory
+
+
+def load_sample(tf: str) -> pd.DataFrame:
+    frames = []
+    for p in sorted(ds.dataset_dir(tf).glob("*.parquet")):
+        d = pd.read_parquet(p)
+        frames.append(d[np.isfinite(d.y_tb)].iloc[::STRIDE.get(tf, 1)])
+    df = pd.concat(frames)
+    return df.reset_index().rename(columns={"index": "time"}) if "time" not in df.columns else df
+
+
 def mine(tf: str, depth: int = 4, min_leaf_frac: float = 0.01) -> str:
-    df = ds.load(tf)
-    df = df[np.isfinite(df.y_tb)]
+    df = load_sample(tf)
     feats = [f for f in feature_list(df) if not f.startswith(("hour", "dow"))]
-    X = df[feats].astype("float32").fillna(-999)
+    X = df[feats].to_numpy(np.float32)
+    X[np.isnan(X)] = -999
     y = df.y_tb.astype(int).to_numpy()
     is_ = (df.time < SPLIT).to_numpy()
+    del df
     tree = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=max(500, int(min_leaf_frac * is_.sum())),
                                   random_state=0)
-    tree.fit(X[is_].iloc[::3], y[is_][::3])
+    tree.fit(X[is_][::3], y[is_][::3])
     leaves = tree.apply(X)
     rules = leaf_rules(tree, feats)
     base = {p: (np.mean(y[m] == 1), np.mean(y[m] == -1)) for p, m in (("is", is_), ("oos", ~is_))}
