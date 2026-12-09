@@ -557,3 +557,39 @@ def test_coinone_strategies_are_long_only_and_spot_sized():
         assert "longonly" in s.filters
         mx = 2.0 if s.vol_size else 1.0
         assert s.leverage * mx <= 1.0 + 1e-9            # spot: never more than the account
+
+
+class _FakeChart:
+    """Coinone chart: bars every `step` ms up to `last`, newest first, `size` per call, ending at `timestamp`."""
+
+    def __init__(self, first: int, last: int, step: int = 60_000):
+        self.first, self.last, self.step, self.calls = first, last, step, 0
+
+    def chart(self, target, interval, size=500, timestamp=None):
+        self.calls += 1
+        end = min(timestamp, self.last) // self.step * self.step
+        ts = np.arange(end, max(end - size * self.step, self.first - self.step), -self.step)
+        ts = ts[ts >= self.first]
+        idx = pd.to_datetime(ts, unit="ms", utc=True)
+        px = 1e8 + ts / 1e6
+        return pd.DataFrame({"open": px, "high": px + 1, "low": px - 1, "close": px, "volume": 1.0,
+                             "quote_volume": px}, index=idx)
+
+
+def test_coinone_fetch_pages_and_caches():
+    from coinbot.live.feed import CoinoneFetch
+    t0 = 1_700_000_000_000 // 60_000 * 60_000
+    fake = _FakeChart(t0, t0 + 5_000 * 60_000)
+    f = CoinoneFetch(fake, pause=0.0)
+    df = f("BTCUSDT", "1m", t0 + 100 * 60_000, t0 + 2_000 * 60_000, 1000)
+    assert len(df) == 1000 and df.ts.iloc[0] == t0 + 100 * 60_000          # oldest first, from start
+    assert (np.diff(df.ts) == 60_000).all()
+    df2 = f("BTCUSDT", "1m", t0 + 1_100 * 60_000, t0 + 2_000 * 60_000, 1000)
+    assert df2.ts.iloc[0] == t0 + 1_100 * 60_000 and df2.ts.iloc[-1] == t0 + 2_000 * 60_000
+    n = fake.calls
+    f("BTCUSDT", "1m", t0 + 1_500 * 60_000, t0 + 2_000 * 60_000, 1000)      # all cached: no call
+    assert fake.calls == n
+    new = f("BTCUSDT", "1m", t0 + 2_001 * 60_000, t0 + 2_003 * 60_000, 1000)  # one more page for new bars
+    assert fake.calls == n + 1 and list(new.ts) == [t0 + k * 60_000 for k in (2001, 2002, 2003)]
+    with pytest.raises(ValueError):
+        f("BTCUSDT", "8h", None, t0, 10)

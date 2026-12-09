@@ -357,6 +357,8 @@ class BotState:
     members: list = field(default_factory=list)  # coins new positions may open on today (daily universe)
     members_day: int = -1
     gate: dict = field(default_factory=dict)     # today's day filters: {"day", "long", "short", "mult"}
+    start_equity: float = 0.0                    # equity when the bot first ran (status report)
+    start_ms: int = 0
 
 
 class RuleBot:
@@ -419,6 +421,8 @@ class RuleBot:
         eq = self.broker.equity()
         if self.st.day < 0:
             self.st.real_eq = self.st.peak = self.st.reset_level = eq
+        if not self.st.start_equity:
+            self.st.start_equity, self.st.start_ms = eq, now_ms
         self.st.day, self.st.day_start, self.st.day_real = day, eq, 0.0
         log.info("new day %s: equity %.2f, open virtual positions %d", pd.Timestamp(now_ms, unit="ms").date(),
                  eq, len(self.st.vpos))
@@ -699,7 +703,8 @@ def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, sym
     return bot
 
 
-def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchange: str = "binance") -> None:
+def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchange: str = "binance",
+        data: str | None = None) -> None:
     from coinbot.exchange.binance_futures import BinanceFutures
     strat = load_strategy(strategy_path)
     if network == "live" and not live_flag:
@@ -710,8 +715,13 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
                              "e.g. --strategy config/rules_strategy_coinone.json")
         if network == "testnet":
             raise SystemExit("Coinone has no testnet: use --network paper, or --network live --live")
-        min_order = CoinoneNet.MIN_KRW / 1300.0                         # about 5,000 KRW in USDT
-        client = BinanceFutures(mode="live")                            # Binance spot prices only, no key
+        data = data or "coinone"
+        if data == "coinone":                     # signals from Coinone KRW-BTC: everything in KRW
+            from coinbot.live.feed import CoinoneFetch
+            client, fetch, min_order = None, CoinoneFetch(), CoinoneNet.MIN_KRW
+        else:                                     # signals from Binance BTCUSDT, as in the research
+            client = BinanceFutures(mode="live")                        # public prices only, no key
+            fetch, min_order = binance_fetch(client), CoinoneNet.MIN_KRW / 1300.0
         if network == "paper":
             broker = PaperNet(cash, fee=0.0)
         else:
@@ -721,7 +731,7 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
             if not sec["COINONE_ACCESS_TOKEN"]:
                 raise SystemExit("COINONE_ACCESS_TOKEN / COINONE_SECRET_KEY missing (environment or config/secrets.toml)")
             broker = CoinoneNet(Coinone(sec["COINONE_ACCESS_TOKEN"], sec["COINONE_SECRET_KEY"]))
-        run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0)
+        run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0, fetch=fetch)
         return
     if network == "paper":
         client = BinanceFutures(mode="testnet")       # market data only
@@ -744,13 +754,14 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
     run_loop(strat, client, broker, network)
 
 
-def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, fee: float = 0.0005) -> None:
+def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, fee: float = 0.0005,
+             fetch=None) -> None:
     universe = None
     if strat.universe:
         u = strat.universe
         universe = BinanceUniverse(client, int(u.get("top_n", 25)), float(u.get("min_adv", 0.0)),
                                    int(u.get("min_age_days", 0)))
-    fetch = binance_fetch(client)
+    fetch = fetch or binance_fetch(client)
     feed = make_feed(strat, fetch, pause=0.05)
     now = int(time.time() * 1000) // MIN_MS * MIN_MS
     feed.warmup(now)
@@ -779,6 +790,9 @@ def main() -> None:
     r.add_argument("--network", choices=["paper", "testnet", "live"], default="paper")
     r.add_argument("--exchange", choices=["binance", "coinone"], default="binance",
                    help="coinone: KRW spot, long-only (use config/rules_strategy_coinone.json)")
+    r.add_argument("--data", choices=["binance", "coinone"], default=None,
+                   help="price source for signals (default: coinone with --exchange coinone, else binance); "
+                        "with coinone prices are KRW, so --cash is KRW")
     r.add_argument("--live", action="store_true")
     r.add_argument("--cash", type=float, default=10_000.0, help="paper starting cash")
     r.add_argument("--strategy", default=str(STRATEGY))
@@ -791,7 +805,7 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.cmd == "run":
-        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange)
+        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange, args.data)
     else:
         bot = replay(load_strategy(Path(args.strategy)), args.start, args.days, args.cash, args.symbols, DATA)
         eq = bot.broker.equity()

@@ -51,6 +51,68 @@ def binance_fetch(client) -> Fetch:
     return fetch
 
 
+CO_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "1d")   # UTC-aligned on Coinone
+
+
+class CoinoneFetch:
+    """Coinone KRW chart through the same fetch interface, for running without Binance (e.g. where
+    Binance is blocked). 'BTCUSDT' means KRW-BTC and prices are KRW. Coinone serves 500 bars a call,
+    newest first, ending at `timestamp`; bars already fetched are cached per interval, so the bot's
+    minute updates cost one call. The bar still forming is returned too; the feed drops it."""
+
+    def __init__(self, client=None, page: int = 500, keep: int = 30_000, pause: float = 0.05):
+        if client is None:
+            from coinbot.exchange.coinone import Coinone
+            client = Coinone()
+        self.c, self.page, self.keep, self.pause = client, page, keep, pause
+        self.cache: dict[tuple[str, str], pd.DataFrame] = {}
+
+    def _pages(self, target: str, interval: str, end_ms: int, stop_ms: int | None, max_rows: int) -> list:
+        """Pages backwards from end_ms until a bar at or before stop_ms (or max_rows bars) is seen."""
+        out, cur, n = [], end_ms, 0
+        while True:
+            if self.pause:
+                time.sleep(self.pause)
+            df = self.c.chart(target, interval, size=self.page, timestamp=cur)
+            if len(df) == 0:
+                break
+            ts = df.index.as_unit("ns").asi8 // 1_000_000
+            out.append(pd.DataFrame({"ts": ts, "open": df["open"].to_numpy(), "high": df["high"].to_numpy(),
+                                     "low": df["low"].to_numpy(), "close": df["close"].to_numpy(),
+                                     "volume": df["volume"].to_numpy(), "quote_volume": df["quote_volume"].to_numpy(),
+                                     "taker_buy_quote": 0.0, "trades": 0}))
+            n += len(df)
+            oldest = int(ts.min())
+            if (stop_ms is not None and oldest <= stop_ms) or (stop_ms is None and n >= max_rows) \
+                    or len(df) < self.page or oldest >= cur:
+                break
+            cur = oldest - 1
+        return out
+
+    def __call__(self, symbol, interval, start_ms, end_ms, limit):
+        if interval not in CO_INTERVALS:
+            raise ValueError(f"Coinone has no {interval} bars")
+        target = symbol[:-4] if symbol.endswith("USDT") else symbol
+        end = int(end_ms) if end_ms is not None else int(time.time() * 1000)
+        key = (target, interval)
+        have = self.cache.get(key)
+        parts = [] if have is None else [have]
+        if have is None or len(have) == 0:
+            parts += self._pages(target, interval, end, start_ms, limit)
+        else:
+            if end > int(have["ts"].iloc[-1]):                     # newer bars (and the forming one again)
+                parts += self._pages(target, interval, end, int(have["ts"].iloc[-1]), limit)
+            if start_ms is not None and start_ms < int(have["ts"].iloc[0]):
+                parts += self._pages(target, interval, int(have["ts"].iloc[0]) - 1, start_ms, limit)
+        df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=COLS)
+        if len(df):
+            df = df.drop_duplicates("ts", keep="last").sort_values("ts").reset_index(drop=True)
+            self.cache[key] = df.iloc[-self.keep:].reset_index(drop=True)
+        sel = df[(df["ts"] <= end) & ((df["ts"] >= start_ms) if start_ms is not None else True)]
+        sel = sel.iloc[:limit] if start_ms is not None else sel.iloc[-limit:]
+        return sel.reset_index(drop=True)
+
+
 RECENT_1M = B.RAW / "spot" / "1m_recent"      # short 1m files for coins without the full 1m archive
 
 

@@ -69,6 +69,20 @@ unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report
 python -m coinbot.research.traders           # reports/traders.md (115명 표 + 시험 결과)
 ```
 
+## 모의매매 (가짜 돈 100만원) 시작하기
+
+코인원 가격만 쓰므로 바이낸스 접속도, 키도 필요 없다. 실제 돈은 움직이지 않는다.
+
+- **윈도우 PC**: [Python](https://www.python.org/downloads/) 설치(설치 화면에서 "Add python.exe to PATH" 체크) →
+  이 저장소를 내려받아 폴더에서 `pip install -r requirements.txt` 한 번 → `run_paper.bat` 더블클릭. 창을 켜 둔 동안 돈다.
+- **맥·리눅스**: `pip install -r requirements.txt` 후 `./run_paper.sh`.
+- **상태 보기**: `python -m coinbot.live.status` → 평가금액, 오늘 손익, 거래 목록을 한국어로 보여 준다.
+  하루는 한국시간 오전 9시에 바뀐다(연구와 같은 UTC 기준).
+- 컴퓨터가 꺼지거나 잠자기에 들어가면 봇도 멈춘다. 다시 켜면 이어서 돈다(멈춘 동안의 손절은 소급해서 확인).
+- 멈추기: 창 닫기(또는 Ctrl+C). `state/STOP` 파일을 만들면 새 매수만 멈추고, `state/FLATTEN` 파일을 만들면 전부 팔고 끝낸다.
+- 신호도 코인원 가격으로 만든다(`--data coinone`, 기본값). 연구는 바이낸스 가격으로 했지만, 같은 전략을 코인원 1분봉으로
+  다시 계산해도 2024~2025.6 연 +20.4%, 2025.07 이후 연 -3.0%로 비슷했다(바이낸스 가격 기준 +11.0%, -2.6%).
+
 ## 100만원으로 시작한다면: 코인원 현물, 자주 거래하는 수익 우선 전략
 
 바이낸스 BTCUSDT 선물은 최소 주문이 100 USDT라서 100만원으로는 대부분의 규칙이 주문되지 않는다. 그래서 **코인원 원화 현물**로 돌린다.
