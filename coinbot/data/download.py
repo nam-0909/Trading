@@ -53,6 +53,48 @@ def download_interval(market: str, interval: str, symbols: list[str], refresh: b
     return stats
 
 
+def update_interval(market: str, interval: str, symbols: list[str] | None = None, workers: int = 24) -> dict:
+    """Append the days missing since each saved file's last bar (daily archive files up to yesterday)."""
+    from datetime import date, datetime, timedelta, timezone
+
+    d = RAW / market / interval
+    paths = [d / f"{s}.parquet" for s in symbols] if symbols else sorted(d.glob("*.parquet"))
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    base = archive.MARKET_PREFIX[market]
+    step = {"1m": 60_000, "1h": 3_600_000}[interval]
+    jobs = []
+    for p in paths:
+        if not p.exists():
+            continue
+        last = int(pd.read_parquet(p, columns=["ts"]).ts.iloc[-1])
+        day = pd.to_datetime(last, unit="ms").date()
+        # a complete last day continues with the next day; a partial one is fetched again
+        first = day + timedelta(days=1) if (last + step) % 86_400_000 == 0 else day
+        if first <= yesterday and (yesterday - first).days < 40:
+            keys = [f"{base}/daily/klines/{p.stem}/{interval}/{p.stem}-{interval}-{first + timedelta(days=i):%Y-%m-%d}.zip"
+                    for i in range((yesterday - first).days + 1)]
+            jobs.append((p, keys))
+    stats = {"files": len(paths), "updated": 0, "bars_added": 0}
+
+    def run(job):
+        p, keys = job
+        frames = [archive.parse_klines(raw) for raw in map(archive.fetch_zip_csv, keys) if raw]
+        if not frames:
+            return 0
+        old = pd.read_parquet(p)
+        new = pd.concat([old, *frames], ignore_index=True).drop_duplicates("ts").sort_values("ts")
+        archive.save_parquet(new.reset_index(drop=True), p)
+        return len(new) - len(old)
+
+    with ThreadPoolExecutor(workers) as pool:
+        for added in pool.map(run, jobs):
+            if added:
+                stats["updated"] += 1
+                stats["bars_added"] += added
+    log.info("%s %s update: %s", market, interval, stats)
+    return stats
+
+
 def spot_universe() -> list[str]:
     return filter_usdt_symbols(archive.list_symbols("spot"))
 
@@ -93,7 +135,7 @@ def top_symbols(n: int, min_days: int = 730) -> list[str]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("what", choices=["spot1h", "spot1m", "funding", "fng", "all"])
+    ap.add_argument("what", choices=["spot1h", "spot1m", "funding", "fng", "all", "update", "futures1m"])
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--symbols", nargs="*")
@@ -101,6 +143,19 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(DATA / "download.log")])
     summary = {}
+    if args.what == "update":   # bring every saved series up to yesterday
+        summary["spot1h"] = update_interval("spot", "1h", args.symbols)
+        summary["spot1m"] = update_interval("spot", "1m", args.symbols)
+        if (RAW / "um" / "1m").exists():
+            summary["um1m"] = update_interval("um", "1m", args.symbols)
+        df = fetch_fear_greed()
+        archive.save_parquet(df, RAW / "sentiment" / "fng.parquet")
+        rank_by_liquidity().to_csv(DATA / "liquidity_rank.csv", index=False)
+    if args.what == "futures1m":   # USDⓈ-M perpetual 1m bars of the coins we have spot 1m for
+        syms = args.symbols or sorted(p.stem for p in (RAW / "spot" / "1m").glob("*.parquet"))
+        futs = set(archive.list_symbols("um"))
+        summary["um1m"] = download_interval("um", "1m", [s for s in syms if s in futs], args.refresh,
+                                            symbol_workers=3, file_workers=24)
     if args.what in ("fng", "all"):
         df = fetch_fear_greed()
         archive.save_parquet(df, RAW / "sentiment" / "fng.parquet")
