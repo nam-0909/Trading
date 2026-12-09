@@ -12,3 +12,8 @@ data/models/until_*/
 secrets.toml
 config/local.toml
 state/
+!data/derived/
+data/derived/*
+!data/derived/research/
+data/derived/research/*
+!data/derived/research/*.json

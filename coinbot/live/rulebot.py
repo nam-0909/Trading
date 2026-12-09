@@ -477,9 +477,11 @@ def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, sym
            state_dir: Path | None = None) -> RuleBot:
     if symbols:
         strat = Strategy(strat.slots, strat.leverage, strat.risk, symbols)
-    feed = make_feed(strat, replay_fetch("spot"))
+    fetch = replay_fetch("spot")
+    feed = make_feed(strat, fetch)
     t0 = int(pd.Timestamp(start, tz="UTC").value // 1_000_000)
     t1 = t0 + int(days * DAY_MS)
+    fetch.keep = {b: t0 - (feed.need[b] + 10) * b * MIN_MS for b in feed.bases}
     feed.warmup(t0)
     broker = PaperNet(cash)
     bot = RuleBot(strat, broker, feed, None,

@@ -59,9 +59,16 @@ def rule_index() -> dict[str, object]:
     return {r.key(): r for r in all_rules(list(conditions(probe)))}
 
 
+def daily_adv(sym: str, market: str) -> pd.Series:
+    """Average daily traded value (USDT) over the 30 days BEFORE each day (point in time)."""
+    h = B.kbars(sym, 60, market)
+    qv = h["quote_volume"].resample("1D").sum()
+    return qv.rolling(30, min_periods=10).mean().shift(1)
+
+
 def coin_trades(args):
     """All trades of the given rules on one coin and timeframe."""
-    sym, k, items, market, costs = args
+    sym, k, items, market, costs, min_adv = args
     x = S.coin_ctx(sym, k, market)
     if x is None:
         return sym, k, None, None
@@ -81,14 +88,24 @@ def coin_trades(args):
     trades = np.concatenate(out) if out else np.zeros((0, 7))
     h1 = B.kbars(sym, 60, market)["close"]            # hourly closes, for marking open trades to market
     closes = np.column_stack([h1.index.as_unit("ns").asi8 // 1_000_000, h1.to_numpy()])
-    return sym, k, trades, (first, closes)
+    liquid = None
+    if min_adv > 0:                                     # trade the coin only while it is liquid enough
+        adv = daily_adv(sym, market)
+        ok = adv >= min_adv
+        days = ok.index.as_unit("ns").asi8 // 1_000_000
+        liquid = np.column_stack([days, ok.to_numpy(np.float64)])
+        if len(trades):
+            di = np.searchsorted(days, trades[:, 1], "right") - 1
+            keep = (di >= 0) & ok.to_numpy()[np.clip(di, 0, None)]
+            trades = trades[keep]
+    return sym, k, trades, (first, closes, liquid)
 
 
 HOUR_MS = 3_600_000
 
 
 @nb.njit(cache=True)
-def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, coin_first, close_h, h0, nh,
+def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, close_h, h0, nh,
             lev, cap, kill, dd, pause_days):
     """Event replay in time order, with every open trade marked to market at each hour's close.
 
@@ -106,11 +123,6 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, coin_first, cl
     killed = np.zeros(n, np.bool_)
     daily_mtm = np.zeros(nd)
     daily_closed = np.zeros(nd)
-    ncoins_day = np.zeros(nd)
-    for c in range(len(coin_first)):
-        d0 = max(0, (coin_first[c] - h0) // DAY_MS)
-        if d0 < nd:
-            ncoins_day[d0:] += 1
     open_list = np.empty(n, np.int64)
     where = np.full(n, -1, np.int64)
     n_open = 0
@@ -236,6 +248,10 @@ def main() -> None:
     ap.add_argument("--tag", default="")
     ap.add_argument("--write-strategy", action="store_true", help="write config/rules_strategy.json for the bot")
     ap.add_argument("--grid", action="store_true", help="choose volatility target, daily cap and kill switch in-sample")
+    ap.add_argument("--from-strategy", action="store_true",
+                    help="use the leverage and risk settings saved in config/rules_strategy.json")
+    ap.add_argument("--min-adv", type=float, default=0.0,
+                    help="trade a coin only while its trailing 30-day traded value is at least this (USDT/day)")
     ap.add_argument("--since", default=None, help="ignore trades opened before this date (legacy data is thin early)")
     ap.add_argument("--until", default=None, help="ignore trades opened after this date")
     args = ap.parse_args()
@@ -243,6 +259,11 @@ def main() -> None:
     sel = json.loads(open(args.selection).read())
     rules = rule_index()
     risk = Risk()
+    if args.from_strategy:
+        saved = json.loads((ROOT / "config" / "rules_strategy.json").read_text())
+        risk = Risk(**{k: v for k, v in saved["risk"].items() if k in Risk.__dataclass_fields__})
+        if args.lev is None:
+            args.lev = saved["leverage"]
     if args.no_cap:
         risk = Risk(daily_cap=1e9, kill=1e9, dd=1e9)
     costs = None
@@ -266,17 +287,19 @@ def main() -> None:
     syms = B.available(args.market)
     if args.market == "um":
         syms = [s for s in syms if s in B.available("spot")]
-    trades, firsts, daily_close = [], {}, {}
+    trades, firsts, daily_close, liquid = [], {}, {}, {}
     ctxp = mp.get_context("fork")
     for workers, tfs in S.phases(list(items_by_tf), args.workers, args.mem_gb):
-        jobs = [(s, tf, items_by_tf[tf], args.market, costs) for tf in tfs for s in syms]
+        jobs = [(s, tf, items_by_tf[tf], args.market, costs, args.min_adv) for tf in tfs for s in syms]
         with ctxp.Pool(workers, maxtasksperchild=8) as pool:
             for sym, tf, tr, extra in pool.imap_unordered(coin_trades, jobs):
                 if tr is None:
                     continue
-                first, cl = extra
+                first, cl, liq = extra
                 firsts[sym] = min(firsts.get(sym, first), first)
                 daily_close[sym] = cl
+                if liq is not None:
+                    liquid[sym] = liq
                 trades.append(np.column_stack([tr, np.full(len(tr), syms.index(sym))]))
                 log.info("%s %dm: %d trades", sym, tf, len(tr))
     T = np.concatenate(trades)
@@ -300,9 +323,21 @@ def main() -> None:
         close_h[syms.index(sym), hi[ok]] = cl[ok, 1]
     close_h = np.ascontiguousarray(pd.DataFrame(close_h.T).ffill().to_numpy().T)
 
+    # coins that can be traded each day: listed (data started) and, with --min-adv, liquid enough then
+    ncoins_day = np.zeros(ndays)
+    for i, sym in enumerate(syms):
+        if sym in liquid:
+            lq = liquid[sym]
+            di = (lq[:, 0].astype(np.int64) - h0) // DAY_MS
+            ok = (di >= 0) & (di < ndays) & (lq[:, 1] > 0)
+            ncoins_day[di[ok]] += 1
+        elif coin_first[i] < 2**62:
+            d0 = max(0, int((coin_first[i] - h0) // DAY_MS))
+            ncoins_day[d0:] += 1
+
     def run(lev, rk):
         mtm, closed, taken, killed, _ = _replay(slot, coin, t_in, t_out, dr, net, entry_px, exit_px, share,
-                                                coin_first, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
+                                                ncoins_day, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
                                                 rk.dd, rk.pause_days)
         return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed
 

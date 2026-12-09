@@ -60,7 +60,7 @@ def tf_table() -> str:
 
 def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL")) -> str:
     label = {"IS": "2017~2023 (규칙·설정 선택)", "VAL": "2024.01~2025.06 (시간 단위 선택)",
-             "TEST": "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체", "PRE2017": "2014~2017 (다른 거래소 기록)"}
+             "TEST": "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체", "PRE2017": "2014~2016 (다른 거래소 기록)"}
     out = ["| 구간 | 연환산 | 샤프 | 수익 난 날 (거래한 날 중) | 최악의 날 | 최악의 주 | 최악의 달 | 수익 난 달 | 최대 낙폭 | -2% 넘게 잃은 날 |",
            "|---|---|---|---|---|---|---|---|---|---|"]
     for n in names:
@@ -79,7 +79,7 @@ def main() -> None:
     lines = ["# 규칙 탐색 보고서: 1분봉부터 1주봉까지 44개 시간 단위", ""]
     lines += [
         "## 무엇을 했나",
-        "- **데이터**: 바이낸스 현물 25개 코인의 1분봉 전체(2017.07~2026.12.08)에서 모든 시간 단위를 직접 만들었다. "
+        "- **데이터**: 바이낸스 현물 25개 코인의 1분봉 전체(2017.07~2026.12.07)에서 모든 시간 단위를 직접 만들었다. "
         "2017년 이전은 바이낸스가 없었으므로 비트스탬프(BTC, 2011~)와 비트파이넥스(LTC·ETH·XRP·ZEC·DASH)의 1분봉으로 따로 확인했다.",
         "- **시간 단위 44개**: 1·2·3…30분봉(1분씩 늘려 가며), 40·45분, 1·1.5·2·3·4·6·8·12시간, 1·2·3일, 1주.",
         "- **규칙 494개 × 롱/숏/양방향**: 볼린저밴드(되돌림·돌파·수축), 이동평균 교차, 돈치안 돌파, RSI·RSI(2), MACD, 스토캐스틱, "
@@ -139,10 +139,26 @@ def main() -> None:
                     lines.append(f"| {t} | {n} | {pct(st['cagr'])} | {st['sharpe']:.2f} | {pct(st['worst_day'], 2)} | "
                                  f"{pct(st['max_drawdown'])} | {pct(st['pos_days_traded'], 0, False)} |")
         lines.append("")
+    levs = [(load_json(f"portfolio_spot_lev{x}.json"), x) for x in ("0.425", "0.85")]
+    levs = [(j, x) for j, x in levs if j]
+    if base and levs:
+        lines += ["## 레버리지를 키우면", "",
+                  "수익도 커지지만 하루 손실·낙폭이 함께 커지고, 킬 스위치가 1시간 안의 급락은 막지 못한다. "
+                  "최종 시험 구간에서는 오히려 손실이 났다. 그래서 기본값은 가장 낮은 단계다.", "",
+                  "| 레버리지 | 2024~2025.6 연환산 | 그 구간 최악의 날 | 2025.07~ 연환산 | 그 구간 최대 낙폭 | 전체 최악의 날 |",
+                  "|---|---|---|---|---|---|"]
+        for j, x in [(base, f"{base['leverage']:.2f}")] + levs:
+            v, t, a = j["periods"]["VAL"], j["periods"]["TEST"], j["periods"]["ALL"]
+            lines.append(f"| {float(x):.2f}배 | {pct(v['cagr'])} | {pct(v['worst_day'], 2)} | {pct(t['cagr'])} | "
+                         f"{pct(t['max_drawdown'])} | {pct(a['worst_day'], 2)} |")
+        lines.append("")
     leg = load_json("portfolio_legacy_x1.json")
     if leg:
-        lines += ["## 2017년 이전 (다른 거래소 기록, 2014~바이낸스 상장 전)", "", period_table(leg, ("ALL",)),
-                  "", "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items()), ""]
+        lines += ["## 2017년 이전 (다른 거래소 기록)",
+                  "바이낸스 상장 전 비트스탬프·비트파이넥스 1분봉으로, 같은 규칙과 같은 설정을 그대로 돌렸다(2014년부터; 그 전은 거래가 드물고 "
+                  "이상 체결가가 있어 뺐다). 당시 코인이 1~4개뿐이라 분산 효과가 작다.", "",
+                  period_table(leg, ("PRE2017",)), "",
+                  "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items() if int(y) < 2017), ""]
     REPORT.write_text("\n".join(lines) + "\n")
     print(f"wrote {REPORT}")
 

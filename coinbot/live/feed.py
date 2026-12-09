@@ -51,30 +51,41 @@ def binance_fetch(client) -> Fetch:
     return fetch
 
 
-def replay_fetch(market: str = "spot") -> Fetch:
-    """Serve history from the local 1m archive (for replays and tests)."""
-    cache: dict = {}
+class ReplayFetch:
+    """Serve history from the local 1m archive (for replays and tests). keep[b] = earliest open
+    time (ms) worth keeping for base interval b; older rows are dropped so 25 coins of 1m history
+    do not have to sit in memory."""
 
-    def fetch(symbol, interval, start_ms, end_ms, limit):
+    def __init__(self, market: str = "spot"):
+        self.market = market
+        self.keep: dict[int, int] = {}
+        self.cache: dict = {}
+
+    def __call__(self, symbol, interval, start_ms, end_ms, limit):
         b = next(k for k, v in INTERVAL.items() if v == interval)
         key = (symbol, b)
-        if key not in cache:
-            m1 = B.load_1m(symbol, market)
+        if key not in self.cache:
+            m1 = B.load_1m(symbol, self.market)
             if b == 1:
                 df = m1
             else:
                 r = B.resample_minutes(m1, b)
                 df = r.reset_index(drop=True)
                 df.insert(0, "ts", r.index.as_unit("ns").asi8 // 1_000_000)
-            cache[key] = df[list(COLS)].reset_index(drop=True)
-        df = cache[key]
+            df = df[df["ts"] >= self.keep.get(b, 0)]
+            self.cache[key] = df[list(COLS)].reset_index(drop=True).copy()
+            B.load_1m.cache_clear()
+        df = self.cache[key]
         ts = df["ts"].to_numpy()
         lo = 0 if start_ms is None else int(np.searchsorted(ts, start_ms, "left"))
         hi = len(ts) if end_ms is None else int(np.searchsorted(ts, end_ms, "right"))
         if start_ms is None:
             lo = max(0, hi - limit)
         return df.iloc[lo:min(hi, lo + limit)].reset_index(drop=True)
-    return fetch
+
+
+def replay_fetch(market: str = "spot") -> ReplayFetch:
+    return ReplayFetch(market)
 
 
 class Feed:

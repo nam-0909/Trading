@@ -20,10 +20,20 @@ MIN_MS = 60_000
 FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "taker_buy_quote", "trades")
 
 
+BASE_MIN = {"spot": 1, "um": 1, "legacy": 1, "spot1h": 60}
+
+
+def _path(symbol: str, market: str):
+    if market == "spot1h":                       # every Binance spot coin, delisted ones included
+        return RAW / "spot" / "1h" / f"{symbol}.parquet"
+    return RAW / market / "1m" / f"{symbol}.parquet"
+
+
 @lru_cache(maxsize=4)
 def load_1m(symbol: str, market: str = "spot") -> pd.DataFrame:
-    """market: 'spot' (Binance spot), 'um' (Binance USDⓈ-M perpetual) or 'legacy' (pre-Binance)."""
-    df = pd.read_parquet(RAW / market / "1m" / f"{symbol}.parquet")
+    """market: 'spot' (Binance spot), 'um' (Binance USDⓈ-M perpetual), 'legacy' (pre-Binance), all 1m;
+    or 'spot1h' (1h bars of every Binance spot coin; only for timeframes that are whole hours)."""
+    df = pd.read_parquet(_path(symbol, market))
     df = df.drop_duplicates("ts").sort_values("ts").reset_index(drop=True)
     return df
 
@@ -52,9 +62,12 @@ def resample_minutes(m1: pd.DataFrame, k: int, base: int = 1) -> pd.DataFrame:
 
 
 def kbars(symbol: str, k: int, market: str = "spot") -> pd.DataFrame:
-    return resample_minutes(load_1m(symbol, market), k)
+    base = BASE_MIN.get(market, 1)
+    if k % base:
+        raise ValueError(f"{k}-minute bars cannot be built from {base}-minute data")
+    return resample_minutes(load_1m(symbol, market), k, base=base)
 
 
 def available(market: str = "spot") -> list[str]:
-    d = RAW / market / "1m"
+    d = _path("X", market).parent
     return sorted(p.stem for p in d.glob("*.parquet")) if d.exists() else []
