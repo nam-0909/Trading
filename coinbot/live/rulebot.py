@@ -130,8 +130,10 @@ class PaperNet:
             self.qty[symbol] = 0.0
         return fill
 
-    def trade(self, symbol: str, dq: float, px: float) -> float | None:
-        return self._fill(symbol, dq, px)
+    def trade(self, symbol: str, dq: float, px: float) -> float:
+        """Returns the signed quantity actually traded."""
+        self._fill(symbol, dq, px)
+        return dq
 
     def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
         if net_qty == 0 or level is None:
@@ -172,29 +174,30 @@ class BinanceNet:
             self.c.set_leverage(symbol, self.leverage)
             self._prepared.add(symbol)
 
-    def trade(self, symbol: str, dq: float, px: float) -> float | None:
+    def trade(self, symbol: str, dq: float, px: float) -> float:
+        """Returns the signed quantity actually traded (0 when the exchange minimum skipped it)."""
         from coinbot.exchange.binance_futures import qty_for_notional
         self._prepare(symbol)
         rules = self.c.rules(symbol)
         cur = self.net().get(symbol, 0.0)
         target = cur + dq
-        fills = []
+        done = 0.0
         # never flip in one order: first reduce (reduce-only), then open the rest
         if cur and (target == 0 or np.sign(target) != np.sign(cur) or abs(target) < abs(cur)):
             red = min(abs(dq), abs(cur))
             q = rules.round_qty(red)
             if q > 0:
-                r = self.c.market_order(symbol, "SELL" if cur > 0 else "BUY", q, reduce_only=True)
-                fills.append(float(r.get("avgPrice") or 0) or px)
+                self.c.market_order(symbol, "SELL" if cur > 0 else "BUY", q, reduce_only=True)
+                done += float(q) * (-1 if cur > 0 else 1)
             dq = target if np.sign(target) != np.sign(cur) else 0.0
         if dq:
             q = qty_for_notional(rules, abs(dq) * px, px)
             if q > 0:
-                r = self.c.market_order(symbol, "BUY" if dq > 0 else "SELL", q)
-                fills.append(float(r.get("avgPrice") or 0) or px)
+                self.c.market_order(symbol, "BUY" if dq > 0 else "SELL", q)
+                done += float(q) * (1 if dq > 0 else -1)
             else:
-                log.info("%s: order %.6g below the exchange minimum, skipped", symbol, dq)
-        return fills[-1] if fills else None
+                log.debug("%s: order %.6g below the exchange minimum, skipped", symbol, dq)
+        return done
 
     def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
         self.c.cancel_all(symbol)
@@ -245,7 +248,7 @@ class BotState:
     killed_day: int = -1
     last_ms: int = 0              # the last minute processed (stops are caught up after downtime)
     vpos: dict = field(default_factory=dict)
-    sent: dict = field(default_factory=dict)     # last target net qty sent per symbol
+    sent: dict = field(default_factory=dict)     # net qty per symbol after the bot's last order
     stop_side: dict = field(default_factory=dict)
 
 
@@ -459,11 +462,14 @@ class RuleBot:
             dq = t - c
             if abs(dq) * px < self.min_order and not (t == 0 and c != 0):
                 continue
-            self.broker.trade(sym, dq, px)
-            self.st.sent[sym] = t
-            side = int(np.sign(t))
+            done = self.broker.trade(sym, dq, px)
+            # remember the position we actually hold: an order the exchange minimum skipped
+            # must not later look like a position the exchange closed
+            held = c + done
+            self.st.sent[sym] = held
+            side = int(np.sign(held))                     # the disaster stop follows the real position
             if side != self.st.stop_side.get(sym, 0):
-                self.broker.protect(sym, t, px * (1 - side * self.s.risk.disaster) if side else None)
+                self.broker.protect(sym, held, px * (1 - side * self.s.risk.disaster) if side else None)
                 self.st.stop_side[sym] = side
 
 

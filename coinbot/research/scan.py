@@ -15,6 +15,7 @@ import multiprocessing as mp
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -27,7 +28,8 @@ from coinbot.research.rules import Rule, all_rules, conditions, signals
 from coinbot.research.sim import simulate, simulate_limit
 
 log = logging.getLogger("scan")
-OUT = DERIVED / "research"
+# COINBOT_RESEARCH_OUT keeps a second study (e.g. the point-in-time universe) apart from the first
+OUT = Path(os.environ.get("COINBOT_RESEARCH_OUT") or DERIVED / "research")
 TFS = list(range(1, 31)) + [40, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080]
 
 
@@ -116,11 +118,15 @@ def phases(tfs: list[int], workers: int, budget_gb: float) -> list[tuple[int, li
 
 def run_coin(args):
     """All rules x both directions on one coin and timeframe -> per-day arrays."""
-    sym, k, rules, market = args
+    sym, k, rules, market, allowed = args               # allowed: day indices the coin may be traded, or None
     t0 = time.time()
     x = coin_ctx(sym, k, market)
     if x is None:
         return sym, k, None
+    ok_day = None
+    if allowed is not None:
+        ok_day = np.zeros(E.ND + 1, np.bool_)
+        ok_day[allowed[(allowed >= 0) & (allowed < E.ND)]] = True
     cond = conditions(x)
     R = len(rules)
     raw = np.zeros((R, 2, E.ND), np.float32)
@@ -130,6 +136,10 @@ def run_coin(args):
     for r, rule in enumerate(rules):
         for di, d in enumerate((1, -1)):
             ei, xi, dr, net, _ = run_rule(rule, x, cond, k, d)
+            if ok_day is not None and len(net):
+                ed = E.day_index(close_ms[ei])          # trades only opened while the coin was in the universe
+                keep = ok_day[np.clip(ed, 0, E.ND)] & (ed >= 0)
+                xi, net = xi[keep], net[keep]
             if len(net) == 0:
                 continue
             day = E.day_index(close_ms[xi])
@@ -140,6 +150,8 @@ def run_coin(args):
             win[r, di] = np.minimum(np.bincount(day, weights=(net > 0).astype(float), minlength=E.ND), 65535)
     days = np.unique(E.day_index(close_ms))
     days = days[(days >= 0) & (days < E.ND)]
+    if ok_day is not None:
+        days = days[ok_day[days]]
     active = np.zeros(E.ND, np.int8)
     active[days] = 1
     log.info("%s %dm: %d bars, %.0fs", sym, k, x.n, time.time() - t0)
@@ -196,10 +208,19 @@ def main() -> None:
     ap.add_argument("--symbols", nargs="*")
     ap.add_argument("--market", default="spot")
     ap.add_argument("--mem-gb", type=float, default=10.0, help="memory budget for all workers together")
+    ap.add_argument("--top-n", type=int, default=0,
+                    help="point-in-time universe: each day only the N coins with the largest trailing traded value")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(OUT.parent / "scan.log")])
     syms = args.symbols or B.available(args.market)
+    allowed = {s: None for s in syms}
+    if args.top_n:
+        from coinbot.research.universe import ever_members, membership
+        ok = membership(syms, args.market, top_n=args.top_n, workers=args.workers)
+        syms = ever_members(ok)
+        allowed = {s: E.day_index(ok.index.to_numpy(np.int64)[ok[s].to_numpy()]) for s in syms}
+        log.info("point-in-time top %d universe: %d coins were members at some point", args.top_n, len(syms))
     # condition names are fixed; build the rule list once
     probe = Ctx(B.kbars("BTCUSDT", 1440, args.market), 1440 * B.MIN_MS)
     rules = all_rules(list(conditions(probe)))
@@ -212,7 +233,7 @@ def main() -> None:
     done: dict[int, int] = {}
     ctx = mp.get_context("fork")
     for workers, tfs in phases(args.tf, args.workers, args.mem_gb):
-        jobs = [(s, k, rules, args.market) for k in tfs for s in syms]
+        jobs = [(s, k, rules, args.market, allowed[s]) for k in tfs for s in syms]
         log.info("timeframes %s with %d workers", tfs, workers)
         with ctx.Pool(workers, maxtasksperchild=8) as pool:
             for sym, k, res in pool.imap_unordered(run_coin, jobs):

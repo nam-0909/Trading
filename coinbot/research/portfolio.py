@@ -33,6 +33,7 @@ import pandas as pd
 
 from coinbot.config import ROOT
 from coinbot.research import bars as B
+from coinbot.research import universe as U
 from coinbot.research import scan as S
 from coinbot.research.ind import Ctx
 from coinbot.research.rules import all_rules, conditions
@@ -59,16 +60,9 @@ def rule_index() -> dict[str, object]:
     return {r.key(): r for r in all_rules(list(conditions(probe)))}
 
 
-def daily_adv(sym: str, market: str) -> pd.Series:
-    """Average daily traded value (USDT) over the 30 days BEFORE each day (point in time)."""
-    h = B.kbars(sym, 60, market)
-    qv = h["quote_volume"].resample("1D").sum()
-    return qv.rolling(30, min_periods=10).mean().shift(1)
-
-
 def coin_trades(args):
     """All trades of the given rules on one coin and timeframe."""
-    sym, k, items, market, costs, min_adv = args
+    sym, k, items, market, costs = args
     x = S.coin_ctx(sym, k, market)
     if x is None:
         return sym, k, None, None
@@ -88,17 +82,7 @@ def coin_trades(args):
     trades = np.concatenate(out) if out else np.zeros((0, 7))
     h1 = B.kbars(sym, 60, market)["close"]            # hourly closes, for marking open trades to market
     closes = np.column_stack([h1.index.as_unit("ns").asi8 // 1_000_000, h1.to_numpy()])
-    liquid = None
-    if min_adv > 0:                                     # trade the coin only while it is liquid enough
-        adv = daily_adv(sym, market)
-        ok = adv >= min_adv
-        days = ok.index.as_unit("ns").asi8 // 1_000_000
-        liquid = np.column_stack([days, ok.to_numpy(np.float64)])
-        if len(trades):
-            di = np.searchsorted(days, trades[:, 1], "right") - 1
-            keep = (di >= 0) & ok.to_numpy()[np.clip(di, 0, None)]
-            trades = trades[keep]
-    return sym, k, trades, (first, closes, liquid)
+    return sym, k, trades, (first, closes)
 
 
 HOUR_MS = 3_600_000
@@ -240,6 +224,7 @@ def main() -> None:
     ap.add_argument("--market", default="spot")
     ap.add_argument("--slip-mult", type=float, default=1.0)
     ap.add_argument("--fee-taker", type=float, default=None)
+    ap.add_argument("--funding-8h", type=float, default=None, help="funding longs pay per 8 hours (default: costs)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mem-gb", type=float, default=10.0)
     ap.add_argument("--no-cap", action="store_true", help="turn off daily cap, kill switch and drawdown brake")
@@ -252,6 +237,11 @@ def main() -> None:
                     help="use the leverage and risk settings saved in config/rules_strategy.json")
     ap.add_argument("--min-adv", type=float, default=0.0,
                     help="trade a coin only while its trailing 30-day traded value is at least this (USDT/day)")
+    ap.add_argument("--top-n", type=int, default=0,
+                    help="each day trade only the N coins with the largest trailing 30-day traded value")
+    ap.add_argument("--min-age-days", type=int, default=0,
+                    help="trade a coin only once it has been listed this many days (with --top-n: rank only those)")
+    ap.add_argument("--symbols", default="", help="comma-separated coins to use instead of every available one")
     ap.add_argument("--since", default=None, help="ignore trades opened before this date (legacy data is thin early)")
     ap.add_argument("--until", default=None, help="ignore trades opened after this date")
     args = ap.parse_args()
@@ -267,11 +257,12 @@ def main() -> None:
     if args.no_cap:
         risk = Risk(daily_cap=1e9, kill=1e9, dd=1e9)
     costs = None
-    if args.slip_mult != 1.0 or args.fee_taker is not None:
+    if args.slip_mult != 1.0 or args.fee_taker is not None or args.funding_8h is not None:
         c0 = S.COSTS
         costs = S.Costs(fee_taker=args.fee_taker if args.fee_taker is not None else c0.fee_taker,
                         fee_maker=c0.fee_maker, slippage=c0.slippage * args.slip_mult,
-                        stop_extra=c0.stop_extra * args.slip_mult, funding_8h=c0.funding_8h)
+                        stop_extra=c0.stop_extra * args.slip_mult,
+                        funding_8h=args.funding_8h if args.funding_8h is not None else c0.funding_8h)
 
     # slots: one per (timeframe, rule, side); share = sleeve weight (equal risk) x rule weight
     slots, items_by_tf = [], {}
@@ -287,22 +278,38 @@ def main() -> None:
     syms = B.available(args.market)
     if args.market == "um":
         syms = [s for s in syms if s in B.available("spot")]
-    trades, firsts, daily_close, liquid = [], {}, {}, {}
+    if args.symbols:
+        syms = [s for s in args.symbols.split(",") if s in syms]
+    syms = [s for s in syms if s not in U.NOT_COINS]
+    member = None
+    if args.min_adv > 0 or args.top_n > 0 or args.min_age_days > 0:
+        # which coins may be traded each day: trailing traded value >= --min-adv, listed --min-age-days,
+        # and with --top-n among the N largest that day; all from data before the day (no look-ahead)
+        member = U.membership(syms, args.market, args.top_n, args.min_adv, args.min_age_days, args.workers)
+        syms = [s for s in syms if s in member.columns and member[s].any()]
+        log.info("universe: %d coins were tradable at some point", len(syms))
+    trades, firsts, daily_close = [], {}, {}
     ctxp = mp.get_context("fork")
     for workers, tfs in S.phases(list(items_by_tf), args.workers, args.mem_gb):
-        jobs = [(s, tf, items_by_tf[tf], args.market, costs, args.min_adv) for tf in tfs for s in syms]
+        jobs = [(s, tf, items_by_tf[tf], args.market, costs) for tf in tfs for s in syms]
         with ctxp.Pool(workers, maxtasksperchild=8) as pool:
             for sym, tf, tr, extra in pool.imap_unordered(coin_trades, jobs):
                 if tr is None:
                     continue
-                first, cl, liq = extra
+                first, cl = extra
                 firsts[sym] = min(firsts.get(sym, first), first)
                 daily_close[sym] = cl
-                if liq is not None:
-                    liquid[sym] = liq
                 trades.append(np.column_stack([tr, np.full(len(tr), syms.index(sym))]))
                 log.info("%s %dm: %d trades", sym, tf, len(tr))
     T = np.concatenate(trades)
+    liquid = {}
+    if member is not None:
+        days = member.index.to_numpy(np.int64)
+        col = np.array([member.columns.get_loc(s) for s in syms])
+        di = np.searchsorted(days, T[:, 1].astype(np.int64), "right") - 1
+        okv = member.to_numpy()
+        T = T[(di >= 0) & okv[np.clip(di, 0, None), col[T[:, 7].astype(np.int64)]]]
+        liquid = {s: np.column_stack([days, member[s].to_numpy(np.float64)]) for s in syms}
     if args.since:
         T = T[T[:, 1] >= pd.Timestamp(args.since, tz="UTC").value // 1_000_000]
     if args.until:
@@ -378,7 +385,9 @@ def main() -> None:
     closed_daily = closed_daily[closed_daily.index >= first_day]
     periods = {"ALL": (None, None), "IS": ("2017-01-01", "2024-01-01"), "VAL": ("2024-01-01", "2025-07-01"),
                "TEST": ("2025-07-01", "2027-01-01"), "PRE2017": (None, "2017-01-01")}
-    res = {"market": args.market, "slip_mult": args.slip_mult, "fee_taker": args.fee_taker, "leverage": lev,
+    res = {"market": args.market, "slip_mult": args.slip_mult, "fee_taker": args.fee_taker,
+           "funding_8h": args.funding_8h, "top_n": args.top_n, "min_adv": args.min_adv,
+           "min_age_days": args.min_age_days, "n_symbols": len(syms), "leverage": lev,
            "risk": asdict(risk), "slots": slots, "trades_total": int(len(T)), "trades_taken": int(taken.sum()),
            "trades_cut_by_kill_switch": int(killed.sum()),
            "periods": {}, "years": {}, "months_recent": {}, "risk_grid_in_sample": grid_rows}

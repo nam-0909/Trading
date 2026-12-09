@@ -152,6 +152,34 @@ def main() -> None:
             lines.append(f"| {float(x):.2f}배 | {pct(v['cagr'])} | {pct(v['worst_day'], 2)} | {pct(t['cagr'])} | "
                          f"{pct(t['max_drawdown'])} | {pct(a['worst_day'], 2)} |")
         lines.append("")
+    uni = [("portfolio_spot1h_25.json", "지금 고른 25개 고정 (1시간봉 기반 재계산, 원래 결과와 같아야 함)"),
+           ("portfolio_allcoins_top25.json", "그날그날 거래대금 상위 25개"),
+           ("portfolio_allcoins_top50.json", "그날그날 거래대금 상위 50개"),
+           ("portfolio_allcoins_adv20m.json", "하루 평균 거래대금 2천만 달러 이상 전부"),
+           ("portfolio_u_top10.json", "그날그날 상위 10개"),
+           ("portfolio_u_top10_age365.json", "상장 1년 이상 중 상위 10개"),
+           ("portfolio_u_top10_age730.json", "상장 2년 이상 중 상위 10개"),
+           ("portfolio_u_top25_age365.json", "상장 1년 이상 중 상위 25개"),
+           ("portfolio_u_top25_age730.json", "상장 2년 이상 중 상위 25개"),
+           ("portfolio_u_btceth.json", "BTC·ETH 두 개만")]
+    got = [(load_json(f), t) for f, t in uni]
+    got = [(j, t) for j, t in got if j]
+    if got:
+        lines += ["## 코인 선택 편향 검사 (가장 중요한 검수 결과)",
+                  "위 25개 코인은 **2026년 12월 기준** 거래대금 상위 코인이다. PEPE·SUI·TAO·ENA·WLD처럼 2023~2024년에 크게 올라서 "
+                  "지금 큰 코인이 된 것들이 들어 있어, 추세를 따라 사는 규칙에는 유리하게 기울어 있다(사후 선택·생존 편향). "
+                  "그래서 같은 15개 규칙·같은 설정을 **상장폐지 코인을 포함한 바이낸스 현물 716개 전체**에서, 그날 이전 30일 거래대금만 보고 "
+                  "고른 코인으로 다시 돌렸다(스테이블코인·래핑 코인·레버리지 토큰·2026년 6월부터 상장된 미국 주식 토큰은 제외).", "",
+                  "| 코인 고르는 법 | 2017~2023 연환산 (샤프) | 2024~2025.6 연환산 (샤프) | 2025.07~ 연환산 (샤프) | 2025.07~ 최대 낙폭 |",
+                  "|---|---|---|---|---|"]
+        for j, t in got:
+            ps = j["periods"]
+            cell = lambda n: f"{pct(ps[n]['cagr'])} ({ps[n]['sharpe']:.2f})" if n in ps else "-"
+            lines.append(f"| {t} | {cell('IS')} | {cell('VAL')} | {cell('TEST')} | "
+                         f"{pct(ps['TEST']['max_drawdown']) if 'TEST' in ps else '-'} |")
+        lines += ["", "**해석**: 그날 알 수 있던 정보로 코인을 고르면 2024년 이후 성적이 크게 낮아지고, 2025년 7월 이후는 어느 방법이든 "
+                  "작은 손실(연 -0.3% ~ -3.6%)이었다. 25개 고정 목록의 2024~2025 성적(연 +9%)은 상당 부분 코인 선택 덕이었다. "
+                  "레버리지가 낮아 손실 폭(최대 낙폭 -4~-8%)은 작았다.", ""]
     leg = load_json("portfolio_legacy_x1.json")
     if leg:
         lines += ["## 2017년 이전 (다른 거래소 기록)",
@@ -159,6 +187,12 @@ def main() -> None:
                   "이상 체결가가 있어 뺐다). 당시 코인이 1~4개뿐이라 분산 효과가 작다.", "",
                   period_table(leg, ("PRE2017",)), "",
                   "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items() if int(y) < 2017), ""]
+    par = load_json("parity_real.json")
+    if par:
+        lines += ["## 봇이 연구 코드와 똑같이 매매하는지",
+                  f"실제 봇 코드(1분마다 봉 갱신 → 신호 → 가상 포지션 → 코인별 순포지션 주문)로 {par['start']}부터 {par['days']}일을 "
+                  f"{par['coins']}개 코인·{par['rules']}개 규칙 그대로 재생했다. 연구용 시뮬레이터가 낸 거래 {par['total']}건 중 "
+                  f"**{par['matched']}건이 진입 시각·진입가·청산 시각까지 일치**했다(소요 {par['seconds']}초).", ""]
     REPORT.write_text("\n".join(lines) + "\n")
     print(f"wrote {REPORT}")
 

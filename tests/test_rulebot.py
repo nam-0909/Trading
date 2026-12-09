@@ -233,3 +233,47 @@ def test_stops_missed_during_downtime_are_caught_up():
     assert bot.st.vpos == {}
     row = bot.closed[-1]
     assert row["why"] == "stop" and row["exit_ms"] == hit + MIN
+
+
+class MinNotionalNet(RB.PaperNet):
+    """A paper broker that, like the exchange, skips orders worth less than `minimum`."""
+
+    def __init__(self, cash, minimum):
+        super().__init__(cash, fee=0.0, slip=0.0)
+        self.minimum = minimum
+
+    def trade(self, symbol, dq, px):
+        cur = self.qty.get(symbol, 0.0)
+        closing = cur and abs(cur + dq) < abs(cur)
+        if abs(dq) * px < self.minimum and not closing:
+            return 0.0
+        return super().trade(symbol, dq, px)
+
+
+def test_order_below_exchange_minimum_is_not_mistaken_for_an_external_close():
+    fetch, t0, _ = synthetic_fetch(n_min=30_000, seed=9)
+    rule = Rule("pair", "", {"a": "RSI14<30", "b": "ADX>30", "hold": 0})
+    strat = strategy([(15, rule, "long", 0.5), (15, rule, "long", 0.5)], ["ETHUSDT"])
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + 20_000 * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, MinNotionalNet(10_000.0, minimum=100.0), feed)
+    bot.step(start + MIN)
+    px = bot.px["ETHUSDT"]
+    small = RB.VPos(0, "ETHUSDT", 1, 50.0 / px, px, 0.0, 0.0, 0, 0, start + MIN)    # 50 USDT: skipped
+    bot.st.vpos[small.key] = small
+    bot._rebalance(start + MIN)
+    assert bot.broker.net() == {} and bot.st.sent["ETHUSDT"] == 0.0
+    assert bot.st.stop_side.get("ETHUSDT", 0) == 0            # no disaster stop without a position
+    bot._rebalance(start + 2 * MIN)
+    assert small.key in bot.st.vpos                           # still held virtually, not "closed by exchange"
+    assert not any(r["why"] == "closed by exchange" for r in bot.closed)
+    # once the exchange really closes a position the bot holds, the virtual positions are dropped
+    big = RB.VPos(1, "ETHUSDT", 1, 500.0 / px, px, 0.0, 0.0, 0, 0, start + MIN)
+    bot.st.vpos[big.key] = big
+    bot._rebalance(start + 3 * MIN)
+    assert bot.broker.net()["ETHUSDT"] > 0
+    bot.broker.qty["ETHUSDT"] = 0.0                           # e.g. the disaster stop fired
+    bot._rebalance(start + 4 * MIN)
+    assert bot.st.vpos == {}
+    assert sum(r["why"] == "closed by exchange" for r in bot.closed) == 2

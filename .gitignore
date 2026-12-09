@@ -17,3 +17,6 @@ data/derived/*
 !data/derived/research/
 data/derived/research/*
 !data/derived/research/*.json
+!data/derived/research_pit/
+data/derived/research_pit/*
+!data/derived/research_pit/*.json

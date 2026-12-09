@@ -1,0 +1,532 @@
+{
+ "filter": {
+  "min_trades": 250,
+  "min_sharpe": 0.8,
+  "min_year_pos": 0.7142857142857143,
+  "min_breadth": 0.6,
+  "min_mean_bp": 6.0,
+  "min_pos_months": 0.55
+ },
+ "per_tf": 3,
+ "tf_ratio": 1.5,
+ "max_tf_corr": 0.7,
+ "chosen": [
+  {
+   "tf_min": 2880,
+   "rules": [
+    {
+     "rule": "macd_x(trend=0,sl=3)",
+     "name": "macd_x",
+     "family": "MACD 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 1.0,
+     "IS_sharpe": 1.5472665669277201,
+     "IS_mean_bp": 572.9283640818072,
+     "VAL_sharpe": 1.218257677920446
+    }
+   ],
+   "metrics": {
+    "IS": {
+     "days": 2317.0,
+     "trades": 1400.0,
+     "per_day": 0.6042296290397644,
+     "mean_bp": 26.99094581604004,
+     "win": 1.0,
+     "total": 3.7787322998046875,
+     "sharpe": 1.547266684419641,
+     "pos_days": 0.4526143790849673,
+     "worst_day": -0.11009201407432556,
+     "mdd": -0.5110233724117279,
+     "pos_months": 0.625,
+     "pf_day": 1.8359795808792114,
+     "vol": 0.028378859162330627
+    },
+    "VAL": {
+     "days": 546.0,
+     "trades": 384.0,
+     "per_day": 0.7032967209815979,
+     "mean_bp": 13.090592384338379,
+     "win": 1.0,
+     "total": 0.5026787519454956,
+     "sharpe": 1.218257591848988,
+     "pos_days": 0.4431137724550898,
+     "worst_day": -0.08252149820327759,
+     "mdd": -0.41615578532218933,
+     "pos_months": 0.5555555555555556,
+     "pf_day": 1.4352587461471558,
+     "vol": 0.020376773551106453
+    }
+   }
+  },
+  {
+   "tf_min": 1440,
+   "rules": [
+    {
+     "rule": "ema_x(f=5,s=20,sl=3)",
+     "name": "ema_x",
+     "family": "이평선 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.3454047441482544,
+     "IS_sharpe": 1.5570194353768998,
+     "IS_mean_bp": 381.9212369182409,
+     "VAL_sharpe": 0.7738882928115481
+    },
+    {
+     "rule": "macd_x(trend=0,sl=3)",
+     "name": "macd_x",
+     "family": "MACD 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.37841349840164185,
+     "IS_sharpe": 1.534691748879222,
+     "IS_mean_bp": 256.8721564108019,
+     "VAL_sharpe": 0.4768456195663997
+    },
+    {
+     "rule": "bb_brk(n=20,k=1.5)",
+     "name": "bb_brk",
+     "family": "볼린저 돌파",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.2761818468570709,
+     "IS_sharpe": 1.3487379448857952,
+     "IS_mean_bp": 416.4048631522312,
+     "VAL_sharpe": -0.018579186487857766
+    }
+   ],
+   "metrics": {
+    "IS": {
+     "days": 2318.0,
+     "trades": 7612.0,
+     "per_day": 3.283865451812744,
+     "mean_bp": 5.794544696807861,
+     "win": 1.0,
+     "total": 4.4108076095581055,
+     "sharpe": 2.3358344556194477,
+     "pos_days": 0.4307178631051753,
+     "worst_day": -0.07138676196336746,
+     "mdd": -0.384901762008667,
+     "pos_months": 0.6578947368421053,
+     "pf_day": 1.7694575786590576,
+     "vol": 0.015563564375042915
+    },
+    "VAL": {
+     "days": 547.0,
+     "trades": 2235.0,
+     "per_day": 4.085923194885254,
+     "mean_bp": 0.9029089212417603,
+     "win": 1.0,
+     "total": 0.2018001526594162,
+     "sharpe": 0.6945049316711235,
+     "pos_days": 0.41226215644820297,
+     "worst_day": -0.05670255422592163,
+     "mdd": -0.302871897816658,
+     "pos_months": 0.4444444444444444,
+     "pf_day": 1.135036826133728,
+     "vol": 0.010148579254746437
+    }
+   }
+  },
+  {
+   "tf_min": 480,
+   "rules": [
+    {
+     "rule": "macd_x(trend=1,sl=0)",
+     "name": "macd_x",
+     "family": "MACD 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.3545008897781372,
+     "IS_sharpe": 2.153128109081497,
+     "IS_mean_bp": 193.56056505712579,
+     "VAL_sharpe": 0.8701352172960644
+    },
+    {
+     "rule": "ema_x(f=9,s=21,sl=0)",
+     "name": "ema_x",
+     "family": "이평선 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.20990142226219177,
+     "IS_sharpe": 1.8224519256359126,
+     "IS_mean_bp": 193.53262999387698,
+     "VAL_sharpe": -0.11441089151546575
+    },
+    {
+     "rule": "squeeze(q=0.2)",
+     "name": "squeeze",
+     "family": "볼린저 수축 후 돌파",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.435597687959671,
+     "IS_sharpe": 1.7396270996729541,
+     "IS_mean_bp": 180.5487337278653,
+     "VAL_sharpe": 0.3343997490117715
+    }
+   ],
+   "metrics": {
+    "IS": {
+     "days": 2318.0,
+     "trades": 13732.0,
+     "per_day": 5.924072265625,
+     "mean_bp": 2.833346128463745,
+     "win": 1.0,
+     "total": 3.8907508850097656,
+     "sharpe": 2.9900335742491153,
+     "pos_days": 0.44573643410852715,
+     "worst_day": -0.03962678089737892,
+     "mdd": -0.23479890823364258,
+     "pos_months": 0.6842105263157895,
+     "pf_day": 1.9077904224395752,
+     "vol": 0.010724828578531742
+    },
+    "VAL": {
+     "days": 547.0,
+     "trades": 3915.0,
+     "per_day": 7.15722131729126,
+     "mean_bp": 0.25976067781448364,
+     "win": 1.0,
+     "total": 0.10169630497694016,
+     "sharpe": 0.5761296698991457,
+     "pos_days": 0.42830188679245285,
+     "worst_day": -0.030619025230407715,
+     "mdd": -0.15236033499240875,
+     "pos_months": 0.6111111111111112,
+     "pf_day": 1.0959229469299316,
+     "vol": 0.006165155675262213
+    }
+   }
+  },
+  {
+   "tf_min": 60,
+   "rules": [
+    {
+     "rule": "rsi2_trend(lo=5,sl=6)",
+     "name": "rsi2_trend",
+     "family": "추세 속 RSI(2) 눌림",
+     "side": "long",
+     "mode": "market",
+     "weight": 0.49332958459854126,
+     "IS_sharpe": 2.678054847106909,
+     "IS_mean_bp": 27.085689475627117,
+     "VAL_sharpe": 0.35764597301741147
+    },
+    {
+     "rule": "pair(a=EMA200위,b=6봉급등,hold=16)",
+     "name": "pair",
+     "family": "조합 규칙(발굴)",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.41398298740386963,
+     "IS_sharpe": 1.4071681911669514,
+     "IS_mean_bp": 104.05286682318255,
+     "VAL_sharpe": 0.3860920109664809
+    },
+    {
+     "rule": "ema_x(f=50,s=200,sl=0)",
+     "name": "ema_x",
+     "family": "이평선 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.09268735349178314,
+     "IS_sharpe": 1.3981360300135903,
+     "IS_mean_bp": 140.82558130322755,
+     "VAL_sharpe": -0.4416733780119221
+    }
+   ],
+   "metrics": {
+    "IS": {
+     "days": 2318.0,
+     "trades": 19534.0,
+     "per_day": 8.427092552185059,
+     "mean_bp": 0.8342811465263367,
+     "win": 1.0,
+     "total": 1.6296848058700562,
+     "sharpe": 3.194871049944532,
+     "pos_days": 0.5398948877209747,
+     "worst_day": -0.027307307347655296,
+     "mdd": -0.0496671199798584,
+     "pos_months": 0.7272727272727273,
+     "pf_day": 1.9805136919021606,
+     "vol": 0.004204199183732271
+    },
+    "VAL": {
+     "days": 547.0,
+     "trades": 5407.0,
+     "per_day": 9.88482666015625,
+     "mean_bp": 0.032282326370477676,
+     "win": 1.0,
+     "total": 0.017455054447054863,
+     "sharpe": 0.21246098296080793,
+     "pos_days": 0.46588693957115007,
+     "worst_day": -0.02017766423523426,
+     "mdd": -0.07576808519661427,
+     "pos_months": 0.5555555555555556,
+     "pf_day": 1.0367975234985352,
+     "vol": 0.002869466319680214
+    }
+   }
+  },
+  {
+   "tf_min": 240,
+   "rules": [
+    {
+     "rule": "bb_brk(n=50,k=1.5)",
+     "name": "bb_brk",
+     "family": "볼린저 돌파",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.2848041355609894,
+     "IS_sharpe": 1.701517397667981,
+     "IS_mean_bp": 172.99307289119412,
+     "VAL_sharpe": -0.4111264221002782
+    },
+    {
+     "rule": "squeeze(q=0.2)",
+     "name": "squeeze",
+     "family": "볼린저 수축 후 돌파",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.47577807307243347,
+     "IS_sharpe": 1.526840693230128,
+     "IS_mean_bp": 62.453719802958915,
+     "VAL_sharpe": 0.756994099479917
+    },
+    {
+     "rule": "ema_x(f=10,s=50,sl=0)",
+     "name": "ema_x",
+     "family": "이평선 교차",
+     "side": "both",
+     "mode": "market",
+     "weight": 0.23941783607006073,
+     "IS_sharpe": 1.507448278111537,
+     "IS_mean_bp": 143.64585864494276,
+     "VAL_sharpe": -0.23767385709721814
+    }
+   ],
+   "metrics": {
+    "IS": {
+     "days": 2318.0,
+     "trades": 19662.0,
+     "per_day": 8.482312202453613,
+     "mean_bp": 1.984739899635315,
+     "win": 1.0,
+     "total": 3.902395725250244,
+     "sharpe": 2.400584358310954,
+     "pos_days": 0.42776470588235294,
+     "worst_day": -0.051207806915044785,
+     "mdd": -0.2494640350341797,
+     "pos_months": 0.6578947368421053,
+     "pf_day": 1.6576449871063232,
+     "vol": 0.013398226350545883
+    },
+    "VAL": {
+     "days": 547.0,
+     "trades": 5659.0,
+     "per_day": 10.345520973205566,
+     "mean_bp": 0.04796954616904259,
+     "win": 1.0,
+     "total": 0.02714596688747406,
+     "sharpe": 0.11600944757307037,
+     "pos_days": 0.40037243947858475,
+     "worst_day": -0.01936359517276287,
+     "mdd": -0.17860211431980133,
+     "pos_months": 0.4444444444444444,
+     "pf_day": 1.0182219743728638,
+     "vol": 0.008172803558409214
+    }
+   }
+  }
+ ],
+ "table": [
+  {
+   "tf_min": 60,
+   "candidates": 1482,
+   "eligible": 26,
+   "IS_sharpe": 3.194871049944532,
+   "IS_pos_days": 0.5398948877209747,
+   "IS_pos_months": 0.7272727272727273,
+   "IS_mean_bp": 0.8342811465263367,
+   "IS_per_day": 8.427092552185059,
+   "IS_worst_day": -0.027307307347655296,
+   "VAL_sharpe": 0.21246098296080793,
+   "VAL_pos_days": 0.46588693957115007,
+   "VAL_pos_months": 0.5555555555555556,
+   "VAL_mean_bp": 0.032282326370477676,
+   "VAL_per_day": 9.88482666015625,
+   "VAL_worst_day": -0.02017766423523426
+  },
+  {
+   "tf_min": 120,
+   "candidates": 1482,
+   "eligible": 31,
+   "IS_sharpe": 2.45399406753063,
+   "IS_pos_days": 0.49265033407572384,
+   "IS_pos_months": 0.6578947368421053,
+   "IS_mean_bp": 0.36168578267097473,
+   "IS_per_day": 13.320966720581055,
+   "IS_worst_day": -0.044724322855472565,
+   "VAL_sharpe": -0.04835320039213729,
+   "VAL_pos_days": 0.43853211009174314,
+   "VAL_pos_months": 0.5555555555555556,
+   "VAL_mean_bp": -0.004804069176316261,
+   "VAL_per_day": 15.60877513885498,
+   "VAL_worst_day": -0.02416592463850975
+  },
+  {
+   "tf_min": 180,
+   "candidates": 1482,
+   "eligible": 26,
+   "IS_sharpe": 2.467472539688179,
+   "IS_pos_days": 0.43691484618814086,
+   "IS_pos_months": 0.6842105263157895,
+   "IS_mean_bp": 1.5878386497497559,
+   "IS_per_day": 11.872735023498535,
+   "IS_worst_day": -0.06672410666942596,
+   "VAL_sharpe": -0.47898705855486684,
+   "VAL_pos_days": 0.4,
+   "VAL_pos_months": 0.4444444444444444,
+   "VAL_mean_bp": -0.16328494250774384,
+   "VAL_per_day": 14.047532081604004,
+   "VAL_worst_day": -0.026017742231488228
+  },
+  {
+   "tf_min": 240,
+   "candidates": 1482,
+   "eligible": 47,
+   "IS_sharpe": 2.400584358310954,
+   "IS_pos_days": 0.42776470588235294,
+   "IS_pos_months": 0.6578947368421053,
+   "IS_mean_bp": 1.984739899635315,
+   "IS_per_day": 8.482312202453613,
+   "IS_worst_day": -0.051207806915044785,
+   "VAL_sharpe": 0.11600944757307037,
+   "VAL_pos_days": 0.40037243947858475,
+   "VAL_pos_months": 0.4444444444444444,
+   "VAL_mean_bp": 0.04796954616904259,
+   "VAL_per_day": 10.345520973205566,
+   "VAL_worst_day": -0.01936359517276287
+  },
+  {
+   "tf_min": 360,
+   "candidates": 1482,
+   "eligible": 32,
+   "IS_sharpe": 2.5422912269032505,
+   "IS_pos_days": 0.4238073182028717,
+   "IS_pos_months": 0.618421052631579,
+   "IS_mean_bp": 2.003826379776001,
+   "IS_per_day": 9.586280822753906,
+   "IS_worst_day": -0.043459758162498474,
+   "VAL_sharpe": -0.26241383558767467,
+   "VAL_pos_days": 0.3917910447761194,
+   "VAL_pos_months": 0.4444444444444444,
+   "VAL_mean_bp": -0.10727784037590027,
+   "VAL_per_day": 11.248628616333008,
+   "VAL_worst_day": -0.025544138625264168
+  },
+  {
+   "tf_min": 480,
+   "candidates": 1482,
+   "eligible": 34,
+   "IS_sharpe": 2.9900335742491153,
+   "IS_pos_days": 0.44573643410852715,
+   "IS_pos_months": 0.6842105263157895,
+   "IS_mean_bp": 2.833346128463745,
+   "IS_per_day": 5.924072265625,
+   "IS_worst_day": -0.03962678089737892,
+   "VAL_sharpe": 0.5761296698991457,
+   "VAL_pos_days": 0.42830188679245285,
+   "VAL_pos_months": 0.6111111111111112,
+   "VAL_mean_bp": 0.25976067781448364,
+   "VAL_per_day": 7.15722131729126,
+   "VAL_worst_day": -0.030619025230407715
+  },
+  {
+   "tf_min": 720,
+   "candidates": 1482,
+   "eligible": 19,
+   "IS_sharpe": 2.4033976281781184,
+   "IS_pos_days": 0.39758454106280194,
+   "IS_pos_months": 0.6447368421052632,
+   "IS_mean_bp": 2.0257246494293213,
+   "IS_per_day": 8.897756576538086,
+   "IS_worst_day": -0.04819193482398987,
+   "VAL_sharpe": -0.6550171646692647,
+   "VAL_pos_days": 0.3938814531548757,
+   "VAL_pos_months": 0.5555555555555556,
+   "VAL_mean_bp": -0.315018892288208,
+   "VAL_per_day": 10.208409309387207,
+   "VAL_worst_day": -0.04800570756196976
+  },
+  {
+   "tf_min": 1440,
+   "candidates": 1482,
+   "eligible": 8,
+   "IS_sharpe": 2.3358344556194477,
+   "IS_pos_days": 0.4307178631051753,
+   "IS_pos_months": 0.6578947368421053,
+   "IS_mean_bp": 5.794544696807861,
+   "IS_per_day": 3.283865451812744,
+   "IS_worst_day": -0.07138676196336746,
+   "VAL_sharpe": 0.6945049316711235,
+   "VAL_pos_days": 0.41226215644820297,
+   "VAL_pos_months": 0.4444444444444444,
+   "VAL_mean_bp": 0.9029089212417603,
+   "VAL_per_day": 4.085923194885254,
+   "VAL_worst_day": -0.05670255422592163
+  },
+  {
+   "tf_min": 2880,
+   "candidates": 1482,
+   "eligible": 2,
+   "IS_sharpe": 1.547266684419641,
+   "IS_pos_days": 0.4526143790849673,
+   "IS_pos_months": 0.625,
+   "IS_mean_bp": 26.99094581604004,
+   "IS_per_day": 0.6042296290397644,
+   "IS_worst_day": -0.11009201407432556,
+   "VAL_sharpe": 1.218257591848988,
+   "VAL_pos_days": 0.4431137724550898,
+   "VAL_pos_months": 0.5555555555555556,
+   "VAL_mean_bp": 13.090592384338379,
+   "VAL_per_day": 0.7032967209815979,
+   "VAL_worst_day": -0.08252149820327759
+  },
+  {
+   "tf_min": 4320,
+   "candidates": 1482,
+   "eligible": 0,
+   "IS_sharpe": null,
+   "IS_pos_days": null,
+   "IS_pos_months": null,
+   "IS_mean_bp": null,
+   "IS_per_day": null,
+   "IS_worst_day": null,
+   "VAL_sharpe": null,
+   "VAL_pos_days": null,
+   "VAL_pos_months": null,
+   "VAL_mean_bp": null,
+   "VAL_per_day": null,
+   "VAL_worst_day": null
+  },
+  {
+   "tf_min": 10080,
+   "candidates": 1482,
+   "eligible": 0,
+   "IS_sharpe": null,
+   "IS_pos_days": null,
+   "IS_pos_months": null,
+   "IS_mean_bp": null,
+   "IS_per_day": null,
+   "IS_worst_day": null,
+   "VAL_sharpe": null,
+   "VAL_pos_days": null,
+   "VAL_pos_months": null,
+   "VAL_mean_bp": null,
+   "VAL_per_day": null,
+   "VAL_worst_day": null
+  }
+ ]
+}
