@@ -12,7 +12,8 @@ import pandas as pd
 from coinbot.config import DERIVED, ROOT
 
 OUT = DERIVED / "research"            # first study: 25 coins with 1m history
-PIT = DERIVED / "research_pit"        # final study: coins picked each day by trailing traded value
+PIT = DERIVED / "research_pit"        # multi-coin study: coins picked each day by trailing traded value
+BTC = DERIVED / "research_btc"        # the bot's strategy: BTC only
 
 REPORT = ROOT / "reports" / "rules_research.md"
 SIDE = {"long": "롱", "short": "숏", "both": "롱+숏"}
@@ -103,7 +104,9 @@ def final_section() -> list[str]:
         return []
     r = base["risk"]
     test_label = "2025.07~2026.12 (최종 시험; 검수 중 여러 번 봤음)"
-    lines = ["## 최종 전략: 그날그날 고른 코인으로 다시 찾은 규칙 (봇이 쓰는 설정)",
+    lines = ["## 여러 코인 전략: 그날그날 고른 코인으로 다시 찾은 규칙 (config/rules_strategy_top25.json)",
+             "> 비트코인 하나만 거래하기로 한 뒤로 봇의 기본 설정은 위의 비트코인 전략이다. 이 전략은 "
+             "`--strategy config/rules_strategy_top25.json`으로 쓸 수 있게 남겨 두었다.", "",
              "아래 '코인 선택 편향 검사'에서 25개 고정 목록이 결과를 부풀린 것이 드러나서, 규칙 탐색부터 다시 했다. "
              "바이낸스 현물 716개 코인(상장폐지 포함)의 1시간봉 전체로, **매일 그 전 30일 거래대금 상위 25개 코인**에서만 "
              "거래를 열도록 하고 1시간~1주봉 11개 시간 단위 × 494개 규칙 × 3방향을 다시 돌렸다. "
@@ -145,12 +148,100 @@ def final_section() -> list[str]:
     return lines
 
 
+def btc_section() -> list[str]:
+    sel, base = load_json("selection.json", BTC), load_json("portfolio_btc_final.json", BTC)
+    if not (sel and base):
+        return []
+    r = base["risk"]
+    g = base.get("grid") or {}
+    test_label = "2025.07~2026.12 (확인 구간)"
+    lines = ["## 봇이 쓰는 전략: 비트코인 하나만 (config/rules_strategy.json)",
+             "원칙 2 **비트코인(BTCUSDT) 하나만 거래**, 원칙 1 **하루 단위로 보고 수익은 최대로, 손실은 최소로**에 맞춰 다시 만들었다.", "",
+             "1. 비트코인 현물 1분봉 전체(2017.08~2026.12)로 1분봉~1주봉 44개 시간 단위 × 494개 규칙 × 3방향을 다시 돌렸다.",
+             f"2. 코인이 하나라 거래 수가 적으므로 규칙 기준만 바꿨다: 2017~2023 거래 {sel['filter']['min_trades']:.0f}건 이상, "
+             f"샤프 {sel['filter']['min_sharpe']:.1f} 이상 (나머지: 7년 중 5년 이상 플러스, 거래당 비용 후 "
+             f"{sel['filter']['min_mean_bp']:.0f}bp 이상, 수익 난 달 {pct(sel['filter']['min_pos_months'], 0, False)} 이상은 그대로). "
+             "이 기준은 2017~2023 숫자만 보고 정했다.",
+             "3. 시간 단위는 2024.01~2025.06 성적으로 최대 5개 (서로 1.5배 이상 떨어지고 상관 0.7 이하).",
+             f"4. 위험 설정은 2017~2023만 보고 정했다: 최악의 날 -{100 * g.get('max_worst_day', 0.02):.0f}% 이내, "
+             f"최대 낙폭 -{100 * g.get('max_mdd', 0.10):.0f}% 이내인 조합 중 **수익(연환산)이 가장 큰 것**. "
+             "후보: 하루 변동성 목표 0.3~1.2%, 킬 스위치 2%/3%/없음, 하루 손실 한도 1%/2%/없음, "
+             "하루 수익 잠금 +0.5%/1%/2%/3%/없음.", "",
+             "고른 시간 단위: " + ", ".join(tf_name(c["tf_min"]) for c in sel["chosen"]), ""]
+    lines += rules_table(sel) + [""]
+    lock = "없음" if r.get("lock", 1e9) >= 1e8 else f"+{100 * r['lock']:g}%"
+    lines += [f"- 레버리지 {base['leverage']:.2f}배 (모든 규칙이 동시에 포지션을 잡았을 때 자본 대비 명목 금액), "
+              f"하루 확정 손실 {pct(r['daily_cap'], 0, False)}면 신규 진입 중단, 평가손익 포함 -{100 * r['kill']:g}%면 전부 청산"
+              f"(킬 스위치), 평가손익 포함 {lock}면 전부 청산하고 그날 수익 확정(수익 잠금), "
+              f"최고점 대비 -{100 * r['dd']:.0f}%면 절반 크기, -{200 * r['dd']:.0f}%면 {r['pause_days']}일 휴식.",
+              f"- 거래 {base['trades_taken']:,}건, 킬 스위치 발동 {base.get('days_kill_switch', 0)}일, "
+              f"수익 잠금 발동 {base.get('days_profit_lock', 0)}일 (2017~2026 전체)", "",
+              period_table(base, test_label=test_label), "",
+              "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in base["years"].items()), "",
+              "최근 24개월: " + ", ".join(f"{k} {pct(v)}" for k, v in base["months_recent"].items()), ""]
+    grid = pd.DataFrame(base.get("risk_grid_in_sample") or [])
+    if len(grid):
+        sub = grid[(grid.target_daily_vol == r["target_daily_vol"]) & (grid["kill"] == r["kill"])
+                   & (grid.daily_cap == r["daily_cap"])]
+        lines += ["### 하루 수익 잠금은 도움이 되나? (2017~2023, 나머지 설정은 같음)", "",
+                  "| 수익 잠금 | 발동한 날 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 |", "|---|---|---|---|---|---|"]
+        for x in sub.itertuples():
+            lk = "없음" if x.lock >= 1e8 else f"+{100 * x.lock:g}%"
+            lines.append(f"| {lk} | {x.lock_days}일 | {pct(x.cagr)} | {x.sharpe:.2f} | {pct(x.worst_day, 2)} | "
+                         f"{pct(x.max_drawdown)} |")
+        hi = grid[grid.target_daily_vol == grid.target_daily_vol.max()]
+        lines += ["", "잠금을 +0.5~1%로 낮게 걸면 수익이 크게 준다: 이 규칙들은 이기는 날 크게 벌고 지는 날 조금씩 잃는 구조라서, "
+                  "잠금이 큰 수익의 날을 잘라 버린다. 위험을 키울수록 더 그렇다(하루 변동성 "
+                  f"{pct(hi.target_daily_vol.iloc[0], 1, False)} 목표에서 잠금 없음 연 {pct(hi[hi['lock'] >= 1e8].cagr.max())}, "
+                  f"+0.5% 잠금 연 {pct(hi[hi['lock'] == 0.005].cagr.max())}). "
+                  "고른 설정의 +3% 잠금은 거의 발동하지 않아서 결과에 미치는 영향이 작다 — '매일 조금씩 확정'은 이 전략에 맞지 않는다.", ""]
+    stress = [("portfolio_btc_nocap.json", "손실 한도·킬 스위치·잠금 끔"), ("portfolio_btc_nolock.json", "수익 잠금만 끔"),
+              ("portfolio_btc_x2.json", "슬리피지 2배"), ("portfolio_btc_x3.json", "슬리피지 3배"),
+              ("portfolio_btc_fund3.json", "롱 펀딩비 3배 (8시간 0.03%)"),
+              ("portfolio_btc_um.json", "선물 가격으로 신호·체결 (2019.09~)"), ("portfolio_btc_lev2x.json", "레버리지 2배")]
+    got = [(load_json(f, BTC), t) for f, t in stress]
+    got = [(j, t) for j, t in got if j]
+    if got:
+        lines += ["### 스트레스 테스트 (비트코인 전략)", ""] + stress_rows(got) + [""]
+    leg = load_json("portfolio_btc_legacy.json", BTC)
+    if leg and "PRE2017" in leg["periods"]:
+        lines += ["### 2017년 이전 (비트스탬프 비트코인, 규칙 선택에 안 쓴 기간)", "", period_table(leg, ("PRE2017",)), "",
+                  "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items() if int(y) < 2017), ""]
+    par = load_json("parity_real.json", BTC)
+    if par:
+        lines += ["### 봇 = 연구 코드 (비트코인 전략)",
+                  f"실제 봇 코드로 {par['start']}부터 {par['days']}일을 실제 1분봉으로 재생했다. 연구 시뮬레이터 거래 "
+                  f"{par['total']}건 중 **{par['matched']}건 일치**, 연구에 없는 봇 거래 {par['extra']}건.", ""]
+    strat_p = ROOT / "config" / "rules_strategy.json"
+    if strat_p.exists():
+        st = json.loads(strat_p.read_text())
+        if st.get("symbols") == ["BTCUSDT"]:
+            m = min(x["share"] for x in st["slots"]) * st["leverage"]
+            lines += ["### 필요한 자본",
+                      f"바이낸스 BTCUSDT 선물의 최소 주문은 100 USDT다. 가장 작은 규칙 한 건이 자본의 {pct(m, 1, False)}라서, "
+                      f"그 주문이 100 USDT를 넘으려면 자본 **약 {100 / m:,.0f} USDT** (낙폭 브레이크로 절반 크기일 때는 "
+                      f"{200 / m:,.0f} USDT)가 필요하다. 그보다 작으면 작은 규칙의 주문이 모였다가 100 USDT를 넘을 때 나가서, "
+                      "결과가 백테스트와 조금씩 달라진다(봇은 실제 체결 수량으로 장부를 맞춘다).", ""]
+    lines += ["### 솔직한 결론 (비트코인 전략)",
+              f"- 2017~2023에는 연 {pct(base['periods']['IS']['cagr'])}였지만, 규칙 선택에는 안 쓰고 시간 단위 선택에만 쓴 2024.01~2025.06은 "
+              f"연 {pct(base['periods']['VAL']['cagr'])}, 2025.07~는 연 {pct(base['periods']['TEST']['cagr'])}다. "
+              "최근의 우위는 0 근처다.",
+              f"- 수익 난 날은 거래한 날의 {pct(base['periods']['ALL']['pos_days_traded'], 0, False)}뿐이다. "
+              "이기는 날 크게, 지는 날 작게 잃는 구조라서 **'매일 수익'은 불가능**하고, 하루 손실을 "
+              f"{pct(-base['periods']['ALL']['worst_day'], 1, False)} 안쪽으로 묶는 것까지가 이 설정이 하는 일이다.",
+              "- 여러 코인 전략(아래)과 비교해도 최근 성적은 비슷하게 0 근처다. 코인을 하나로 줄여 운영은 단순해졌지만 "
+              "분산 효과는 사라졌다.", ""]
+    return lines
+
+
 def main() -> None:
     sel = load_json("selection.json")
     base = load_json("portfolio_spot_x1.json")
     lines = ["# 규칙 탐색 보고서: 1분봉부터 1주봉까지 44개 시간 단위", "",
-             "검수 결과는 [`review.md`](review.md). 이 보고서는 두 번의 탐색을 담는다: 맨 앞이 봇이 쓰는 **최종 전략**"
-             "(그날그날 고른 코인), 그 뒤가 **1차 탐색**(지금 기준 상위 25개 코인, 사후 선택 편향이 있었음)과 편향 검사다.", ""]
+             "검수 결과는 [`review.md`](review.md). 이 보고서는 세 번의 탐색을 담는다: 맨 앞이 봇이 쓰는 **비트코인 전략**, "
+             "그다음이 **여러 코인 전략**(그날그날 고른 코인), 그 뒤가 **1차 탐색**(지금 기준 상위 25개 코인, 사후 선택 편향이 "
+             "있었음)과 편향 검사다.", ""]
+    lines += btc_section()
     lines += final_section()
     lines += [
         "# 1차 탐색: 25개 고정 코인 (사후 선택 편향 있음)", "",

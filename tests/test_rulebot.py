@@ -169,6 +169,69 @@ def test_replay_matches_research_simulator():
     assert matched / total >= 0.95, f"{matched}/{total} research trades reproduced by the bot"
 
 
+def test_profit_lock_keeps_the_days_gain():
+    fetch, t0, data = synthetic_fetch(n_min=30_000, seed=6)
+    eth = data["ETHUSDT"]
+    jump_at = 25_000
+    # flat, then +12% in 30 minutes, then flat again
+    flat0 = np.full(jump_at, 100.0)
+    up = 100 * np.exp(np.linspace(0, 0.12, 30))[1:]
+    c = np.r_[flat0, up, np.full(len(eth) - jump_at - 29, up[-1])]
+    eth["close"] = c
+    eth["open"] = np.r_[c[0], c[:-1]]
+    eth["high"] = np.maximum(eth["open"], c) * 1.0002
+    eth["low"] = np.minimum(eth["open"], c) * 0.9998
+    rule = Rule("pair", "", {"a": "RSI14<30", "b": "ADX>30", "hold": 0})
+    strat = strategy([(15, rule, "long", 1.0)], ["ETHUSDT"], lev=1.0,
+                     risk=RB.Risk(daily_cap=1.0, kill=1e9, dd=1e9, lock=0.02))
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + (jump_at - 60) * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0, fee=0.0, slip=0.0), feed)
+    bot.step(start + MIN)
+    px = bot.px["ETHUSDT"]
+    v = RB.VPos(0, "ETHUSDT", 1, 10_000.0 / px, px, 0.0, 0.0, 0, 0, start + MIN)
+    bot.st.vpos[v.key] = v
+    bot._rebalance(start + MIN)
+    day0 = bot.st.day
+    for m in range(2, 200):
+        bot.step(start + m * MIN)
+        if bot.st.killed_day == bot.st.day:
+            break
+    assert bot.st.day == day0, "the jump should happen inside one UTC day"
+    assert bot.st.killed_day == bot.st.day, "profit lock did not fire"
+    assert bot.st.vpos == {} and bot.broker.net().get("ETHUSDT", 0.0) == 0.0
+    assert any(r["why"] == "profit lock" for r in bot.closed)
+    gain = bot.broker.equity() / bot.st.day_start - 1
+    assert 0.02 <= gain < 0.03          # locked just past +2% (checked each minute), not the full +12%
+    assert not bot._may_open(bot.closed[-1]["exit_ms"] + MIN)
+
+
+def test_portfolio_replay_profit_lock_and_kill_switch():
+    from coinbot.research.portfolio import HOUR_MS, _replay
+    # one coin, hourly closes; trade 0 is long from hour 1 to hour 20 (+10% by then), trade 1 short
+    # from hour 25 to hour 45 while the price rises 10%
+    nh = 72
+    path = np.r_[np.full(2, 100.0), np.linspace(100, 110, 19), np.full(4, 110.0),
+                 np.linspace(110, 121, 21), np.full(nh - 46, 121.0)]
+    close_h = path[None, :nh].copy()
+    t_in = np.array([1 * HOUR_MS + 1, 25 * HOUR_MS + 1], np.int64)
+    t_out = np.array([20 * HOUR_MS + 1, 45 * HOUR_MS + 1], np.int64)
+    d = np.array([1.0, -1.0])
+    entry = np.array([100.0, 110.0])
+    exitp = np.array([110.0, 121.0])
+    net = d * (exitp / entry - 1)
+    args = (np.zeros(2, np.int64), np.zeros(2, np.int64), t_in, t_out, d, net, entry, exitp,
+            np.array([1.0]), np.ones(nh // 24 + 1), close_h, 0, nh, 1.0, 1e9)
+    mtm, _, taken, killed, _, stop = _replay(*args, 1e9, 1e9, 3, 1e9)        # no kill, no lock
+    assert taken.all() and not killed.any()
+    assert mtm[0] == pytest.approx(0.10, abs=1e-9) and mtm[1] == pytest.approx(-0.10, abs=1e-9)
+    mtm, _, taken, killed, _, stop = _replay(*args, 0.03, 1e9, 3, 0.02)     # kill 3%, lock 2%
+    assert killed.all() and list(stop[:2]) == [1, -1]
+    assert 0.02 < mtm[0] < 0.03                 # locked at the first hourly mark past +2%
+    assert -0.04 < mtm[1] < -0.03               # killed at the first hourly mark past -3%
+
+
 def test_kill_switch_closes_everything_on_a_crash():
     fetch, t0, data = synthetic_fetch(n_min=30_000, seed=5)
     eth = data["ETHUSDT"]

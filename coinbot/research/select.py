@@ -102,7 +102,11 @@ def sleeve_metrics(series: np.ndarray, active: np.ndarray, cnt: np.ndarray) -> d
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=N_TF)
+    for k, v in FILTER.items():
+        ap.add_argument("--" + k.replace("_", "-"), type=float, default=v,
+                        help=f"rule filter (default {v:g}); one coin: lower --min-trades, breadth is 0 or 1")
     args = ap.parse_args()
+    FILTER.update({k: getattr(args, k) for k in FILTER})
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     tfs = sorted(int(p.stem.split("_")[1][:-1]) for p in OUT.glob("summary_*m.parquet"))
     rows, sleeves = [], {}

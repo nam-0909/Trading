@@ -17,6 +17,8 @@ trades are then replayed in time order:
   kill       open trades are marked to market at every hour's close; at -2% for the day (marked) all
              of them are closed at that close and nothing opens until 00:00 UTC (the bot checks
              every minute, so this is the slower, more pessimistic version)
+  lock       the mirror image (off unless set): at +lock for the day (marked) everything is closed
+             and the day's profit is kept; nothing opens until 00:00 UTC
 Daily results are marked to market (the closed-trade view, P&L on the exit day, is saved too).
 """
 from __future__ import annotations
@@ -26,6 +28,7 @@ import json
 import logging
 import multiprocessing as mp
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numba as nb
 import numpy as np
@@ -48,11 +51,14 @@ class Risk:
     max_leverage: float = 3.0           # gross notional / equity if every slice were in a trade at once
     daily_cap: float = 0.01             # stop opening trades after -1% realized in a UTC day
     kill: float = 0.02                  # close everything at -2% for the day, marked to market
+    lock: float = 1e9                   # close everything and keep the day's gain at +lock (off by default)
     dd: float = 0.05                    # half size below -5% from the peak
     pause_days: int = 3                 # pause after -10% from the peak
 
 
-GRID = {"target_daily_vol": (0.003, 0.004, 0.006, 0.008), "kill": (0.02, 0.03, 1e9), "daily_cap": (0.01, 0.02, 1e9)}
+GRID = {"target_daily_vol": (0.003, 0.004, 0.006, 0.008), "kill": (0.02, 0.03, 1e9), "daily_cap": (0.01, 0.02, 1e9),
+        "lock": (1e9,)}
+GRID_LOCK = (0.005, 0.01, 0.02, 0.03, 1e9)      # --grid-lock: also try a daily profit lock
 
 
 def rule_index() -> dict[str, object]:
@@ -90,14 +96,16 @@ HOUR_MS = 3_600_000
 
 @nb.njit(cache=True)
 def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, close_h, h0, nh,
-            lev, cap, kill, dd, pause_days):
+            lev, cap, kill, dd, pause_days, lock):
     """Event replay in time order, with every open trade marked to market at each hour's close.
 
     close_h[c, k]: close of coin c in the hour that opens at h0 + k hours (forward-filled); h0 is 00:00 UTC.
     Daily cap: no new trade after the day's closed-trade loss reaches cap x equity at 00:00.
     Kill switch: when equity marked at an hour's close is down `kill` for the day, every open trade
     is closed at that close (exit costs as the trade's own) and nothing opens until 00:00.
-    Returns daily returns marked to market, daily closed-trade returns, taken, killed, notional."""
+    Profit lock: the same when it is up `lock` for the day.
+    Returns daily returns marked to market, daily closed-trade returns, taken, killed (cut by either),
+    notional, and per day -1 (kill switch fired), +1 (profit lock fired) or 0."""
     n = len(t_in)
     nd = nh // 24 + 1
     order_in = np.argsort(t_in, kind="mergesort")
@@ -107,6 +115,7 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
     killed = np.zeros(n, np.bool_)
     daily_mtm = np.zeros(nd)
     daily_closed = np.zeros(nd)
+    day_stop = np.zeros(nd, np.int8)
     open_list = np.empty(n, np.int64)
     where = np.full(n, -1, np.int64)
     n_open = 0
@@ -166,7 +175,13 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
             if px == px and px > 0:
                 unreal += notional[i] / entry[i] * d[i] * (px - entry[i])
         mtm = eq + unreal
-        if day_killed != day and mtm < day_start * (1 - kill):
+        hit = 0
+        if day_killed != day:
+            if mtm < day_start * (1 - kill):
+                hit = -1
+            elif mtm > day_start * (1 + lock):
+                hit = 1
+        if hit != 0:
             for k in range(n_open):
                 i = open_list[k]
                 px = close_h[coin[i], hk]
@@ -181,6 +196,7 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
                 where[i] = -1
             n_open = 0
             day_killed = day
+            day_stop[day] = hit
             mtm = eq
         if H % 24 == 0:                       # 00:00 UTC: close the day
             daily_mtm[day] = mtm / day_start - 1
@@ -188,7 +204,7 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
             if day >= nd:
                 break
             day_start = mtm; day_real = 0.0
-    return daily_mtm, daily_closed, taken, killed, notional
+    return daily_mtm, daily_closed, taken, killed, notional, day_stop
 
 
 def stats(daily: pd.Series) -> dict:
@@ -238,6 +254,14 @@ def main() -> None:
     ap.add_argument("--min-adv", type=float, default=0.0,
                     help="trade a coin only while its trailing 30-day traded value is at least this (USDT/day)")
     ap.add_argument("--kill", type=float, default=None, help="override the kill switch (after --grid)")
+    ap.add_argument("--lock", type=float, default=None, help="override the daily profit lock (after --grid)")
+    ap.add_argument("--grid-lock", action="store_true", help="--grid also tries a daily profit lock")
+    ap.add_argument("--grid-vols", default="", help="comma-separated volatility targets for --grid")
+    ap.add_argument("--select-by", choices=("sharpe", "cagr"), default="sharpe",
+                    help="--grid: among settings within the loss limits pick the best Sharpe, or the most profit")
+    ap.add_argument("--max-worst-day", type=float, default=0.03, help="--grid: in-sample worst day limit")
+    ap.add_argument("--max-mdd", type=float, default=0.15, help="--grid: in-sample drawdown limit")
+    ap.add_argument("--strategy-out", default="", help="where --write-strategy writes (default config/rules_strategy.json)")
     ap.add_argument("--top-n", type=int, default=0,
                     help="each day trade only the N coins with the largest trailing 30-day traded value")
     ap.add_argument("--min-age-days", type=int, default=0,
@@ -344,10 +368,10 @@ def main() -> None:
             ncoins_day[d0:] += 1
 
     def run(lev, rk):
-        mtm, closed, taken, killed, _ = _replay(slot, coin, t_in, t_out, dr, net, entry_px, exit_px, share,
-                                                ncoins_day, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
-                                                rk.dd, rk.pause_days)
-        return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed
+        mtm, closed, taken, killed, _, stop = _replay(slot, coin, t_in, t_out, dr, net, entry_px, exit_px, share,
+                                                      ncoins_day, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
+                                                      rk.dd, rk.pause_days, rk.lock)
+        return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed, pd.Series(stop, index=dates)
 
     def in_sample(series):
         part = series[(series.index >= "2017-01-01") & (series.index < "2024-01-01")]
@@ -358,31 +382,40 @@ def main() -> None:
     is_std = max(float(in_sample(d1[d1 != 0]).std()), 1e-9)
     grid_rows = []
     if args.grid:
-        # risk settings chosen on the in-sample period only: worst day >= -3% and drawdown >= -15%,
-        # then the best Sharpe; if nothing qualifies, the smallest worst day
-        for tv in GRID["target_daily_vol"]:
+        # risk settings chosen on the in-sample period only: worst day >= -max_worst_day and drawdown
+        # >= -max_mdd, then the best Sharpe (or the most profit with --select-by cagr); if nothing
+        # qualifies, the smallest worst day
+        vols = [float(v) for v in args.grid_vols.split(",") if v] or GRID["target_daily_vol"]
+        locks = GRID_LOCK if args.grid_lock else GRID["lock"]
+        for tv in vols:
             lv = float(min(risk.max_leverage, tv / is_std))
             for kill in GRID["kill"]:
                 for cap in GRID["daily_cap"]:
                     if cap > kill:
                         continue
-                    rk = Risk(target_daily_vol=tv, daily_cap=cap, kill=kill)
-                    st = stats(in_sample(run(lv, rk)[0]))
-                    grid_rows.append({"target_daily_vol": tv, "leverage": lv, "kill": kill, "daily_cap": cap,
-                                      **{k: st[k] for k in ("cagr", "sharpe", "worst_day", "max_drawdown",
-                                                            "pos_days_traded", "pos_months")}})
+                    for lk in locks:
+                        rk = Risk(target_daily_vol=tv, daily_cap=cap, kill=kill, lock=lk)
+                        d_, _, _, _, stop_ = run(lv, rk)
+                        st = stats(in_sample(d_))
+                        grid_rows.append({"target_daily_vol": tv, "leverage": lv, "kill": kill, "daily_cap": cap,
+                                          "lock": lk, "lock_days": int((in_sample(stop_) > 0).sum()),
+                                          **{k: st[k] for k in ("cagr", "sharpe", "worst_day", "max_drawdown",
+                                                                "pos_days_traded", "pos_months", "worst_month")}})
         g = pd.DataFrame(grid_rows)
-        ok = g[(g.worst_day >= -0.03) & (g.max_drawdown >= -0.15)]
-        best = ok.sort_values(["sharpe", "cagr"], ascending=False).iloc[0] if len(ok) else \
+        ok = g[(g.worst_day >= -args.max_worst_day) & (g.max_drawdown >= -args.max_mdd)]
+        keys = ["sharpe", "cagr"] if args.select_by == "sharpe" else ["cagr", "sharpe"]
+        best = ok.sort_values(keys, ascending=False).iloc[0] if len(ok) else \
             g.sort_values("worst_day", ascending=False).iloc[0]
         risk = Risk(target_daily_vol=float(best.target_daily_vol), daily_cap=float(best.daily_cap),
-                    kill=float(best.kill))
+                    kill=float(best.kill), lock=float(best.lock))
         log.info("risk grid (in-sample):\n%s", g.round(4).to_string(index=False))
         log.info("chosen: %s", best.to_dict())
     if args.kill is not None:
         risk = Risk(**{**asdict(risk), "kill": args.kill})
+    if args.lock is not None:
+        risk = Risk(**{**asdict(risk), "lock": args.lock})
     lev = args.lev if args.lev is not None else float(min(risk.max_leverage, risk.target_daily_vol / is_std))
-    daily, closed_daily, taken, killed = run(lev, risk)     # headline: marked to market every hour
+    daily, closed_daily, taken, killed, day_stop = run(lev, risk)     # headline: marked to market every hour
     first_day = dates[np.flatnonzero(daily.to_numpy() != 0)[0]] if (daily != 0).any() else dates[0]
     daily = daily[daily.index >= first_day]
     closed_daily = closed_daily[closed_daily.index >= first_day]
@@ -393,6 +426,9 @@ def main() -> None:
            "min_age_days": args.min_age_days, "n_symbols": len(syms), "leverage": lev,
            "risk": asdict(risk), "slots": slots, "trades_total": int(len(T)), "trades_taken": int(taken.sum()),
            "trades_cut_by_kill_switch": int(killed.sum()),
+           "days_kill_switch": int((day_stop < 0).sum()), "days_profit_lock": int((day_stop > 0).sum()),
+           "grid": {"select_by": args.select_by, "max_worst_day": args.max_worst_day, "max_mdd": args.max_mdd,
+                    "lock": bool(args.grid_lock)} if args.grid else None,
            "periods": {}, "years": {}, "months_recent": {}, "risk_grid_in_sample": grid_rows}
     for name, (a, b) in periods.items():
         part = daily
@@ -433,7 +469,7 @@ def main() -> None:
                  "slots": [{"tf_min": sl["tf_min"], "side": sl["side"], "share": sl["share"],
                             "rule": asdict(rules[sl["rule"]]), "key": sl["rule"]} for sl in slots],
                  "backtest": res["periods"]}
-        path = ROOT / "config" / "rules_strategy.json"
+        path = Path(args.strategy_out) if args.strategy_out else ROOT / "config" / "rules_strategy.json"
         path.write_text(json.dumps(strat, indent=1, ensure_ascii=False))
         log.info("strategy written to %s", path)
     for name, st in res["periods"].items():

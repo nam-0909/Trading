@@ -23,6 +23,7 @@ Risk (the same rules as the portfolio replay):
   * size from the equity at 00:00 UTC, leverage from the strategy file (set for a volatility target)
   * daily cap: after the day's realized loss reaches daily_cap no new position opens until 00:00 UTC
   * kill switch: at `kill` down for the day including open positions, everything is closed
+  * profit lock (if set): at `lock` up for the day the same happens, and the day's gain is kept
   * drawdown brake: half size below the peak by dd; pause for pause_days below it by 2 x dd
 """
 from __future__ import annotations
@@ -69,6 +70,8 @@ class Risk:
     dd: float = 0.05
     pause_days: int = 3
     kill: float = 0.02              # kill switch: day down this much including open positions
+    lock: float = 1e9               # profit lock: day up this much including open positions -> close all and
+                                    # keep it, nothing new until 00:00 UTC (off unless the strategy sets it)
     disaster: float = 0.30          # exchange-side stop this far from the price when the net position opens:
                                     # only for when the bot is down; not in the backtest, so wide enough not to
                                     # cut ordinary swings (at 15% it fired on a normal ZEC week in the replay)
@@ -423,12 +426,19 @@ class RuleBot:
         for tf, slots in self.by_tf.items():
             if now_ms % (tf * MIN_MS) == 0:
                 self._on_bar(tf, slots, now_ms)
-        # 3) kill switch on marked equity
+        # 3) kill switch / profit lock on marked equity
         eq = self.broker.equity()
-        if self.st.killed_day != self.st.day and eq < self.st.day_start * (1 - self.s.risk.kill):
-            log.warning("kill switch: equity %.2f vs day start %.2f, closing everything", eq, self.st.day_start)
+        why = None
+        if self.st.killed_day != self.st.day:
+            if eq < self.st.day_start * (1 - self.s.risk.kill):
+                why = "kill switch"
+            elif eq > self.st.day_start * (1 + self.s.risk.lock):
+                why = "profit lock"
+        if why:
+            log.warning("%s: equity %.2f vs day start %.2f, closing everything until 00:00 UTC",
+                        why, eq, self.st.day_start)
             for v in list(self.st.vpos.values()):
-                self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "kill switch")
+                self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, why)
             self.st.killed_day = self.st.day
         if self._flag("FLATTEN"):
             for v in list(self.st.vpos.values()):

@@ -8,6 +8,49 @@
 > 미래 정보를 쓰지 않도록 검증했지만, 과거에 통한 패턴이 앞으로도 통한다는 보장은 없다. 레버리지 거래는 원금 이상의
 > 손실 위험이 있다. **반드시 테스트넷(가짜 돈) → 소액 실거래 순서로** 확인할 것.
 
+## 3단계 (2026-12): 비트코인 하나만 — 지금 봇의 기본 설정
+
+원칙 1: 하루 단위로 보고, 수익은 최대로, 손실은 최대한 작게. 원칙 2: 비트코인(BTCUSDT) 하나만 거래한다.
+
+- 비트코인 1분봉 전체(2017.08~2026.12)로 1분봉~1주봉 44개 시간 단위 × 494개 규칙 × 3방향을 다시 탐색했다.
+  고른 시간 단위는 **14분·30분·45분·3시간·12시간봉**, 규칙은 12개다(`config/rules_strategy.json`).
+- 위험 설정은 2017~2023만 보고 골랐다. 기준은 최악의 날 -2%·최대 낙폭 -10% 안에서 수익이 가장 큰 조합이다.
+  - 레버리지 0.6배
+  - 하루 확정 손실 1%면 신규 진입 중단
+  - 평가손익 포함 -2%면 전부 청산 (킬 스위치)
+  - 평가손익 포함 +3%면 전부 청산하고 그날 수익 확정 (수익 잠금)
+  - 최고점 대비 -5%면 절반 크기, -10%면 3일 휴식
+
+  | 구간 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 | 수익 난 달 |
+  |---|---|---|---|---|---|
+  | 2017~2023 (규칙·설정 선택) | +14.2% | 1.80 | -1.81% | -4.7% | 64% |
+  | 2024.01~2025.06 (시간 단위 선택) | +3.3% | 0.59 | -1.30% | -5.5% | 44% |
+  | 2025.07~2026.12 | -0.9% | -0.34 | -0.63% | -4.9% | 44% |
+  | 2014~2016 (비트스탬프, 선택에 안 씀) | +4.7% | 0.74 | -2.55% | -4.8% | 47% |
+
+- **정직한 요약.**
+  - 하루 손실은 작게 묶였다. 2017~2026에 -2%를 넘게 잃은 날이 없었다.
+  - 하지만 2024년 이후 수익은 0 근처다.
+  - 수익 난 날은 거래한 날의 42%뿐이다. "매일 수익"은 이 방식으로는 불가능하다.
+  - 하루 수익 잠금은 낮게 걸수록 수익을 줄였다. 자세한 표는 [`reports/rules_research.md`](reports/rules_research.md)에 있다.
+- **필요한 자본**: BTCUSDT 선물 최소 주문이 100 USDT라서, 약 7,000 USDT 미만이면 백테스트대로 매매되지 않는다.
+- **판매·홍보 전에** [`reports/review.md`](reports/review.md) 2-6을 읽을 것.
+  수익 난 날만 보여 주는 홍보는 구매자를 속이는 것이고, 법적 확인도 필요하다.
+
+```bash
+python -m coinbot.live.rulebot run --network paper                    # 비트코인 전략, 가상 체결 (키 불필요)
+python -m coinbot.live.rulebot replay --start 2026-11-23 --days 14    # 실제 1분봉으로 봇 전체 동작 재생
+python -m coinbot.live.rulebot run --network paper --strategy config/rules_strategy_top25.json   # 이전 여러 코인 전략
+
+# 비트코인 전략 연구 다시 돌리기
+export COINBOT_RESEARCH_OUT=data/derived/research_btc
+python -m coinbot.research.scan --symbols BTCUSDT
+python -m coinbot.research.select --min-trades 60 --min-sharpe 0.6
+python -m coinbot.research.portfolio --symbols BTCUSDT --grid --grid-lock --grid-vols 0.003,0.004,0.006,0.008,0.01,0.012 \
+    --select-by cagr --max-worst-day 0.02 --max-mdd 0.10 --write-strategy --tag btc_final
+unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report
+```
+
 ## 2단계 (2026-12): 시간 단위별 규칙 탐색 + 규칙 봇
 
 요청: 1분·2분·3분…으로 시간 단위를 늘려 가며 볼린저밴드·이동평균 등 모든 지표로 규칙을 만들고 찾아서,
@@ -16,10 +59,11 @@
 - 보고서: [`reports/rules_research.md`](reports/rules_research.md) (모든 표), 검수: [`reports/review.md`](reports/review.md)
 - **"절대 잃지 않는" 전략은 찾지 못했고, 존재한다고 볼 근거도 없다.** 할 수 있는 것은 손실의 크기를 정해 두는 것이다
   (하루 손실 한도, 킬 스위치, 낙폭 브레이크, 거래소 비상 손절, 낮은 레버리지).
-- **1~30분봉은 비용 후 남는 규칙이 없다.** 왕복 비용(수수료+슬리피지 약 0.16%)이 거래당 기대수익보다 크다. 쓸 만한 규칙은 1시간봉 이상에서만 나왔다.
+- **여러 코인에서는 1~30분봉에 비용 후 남는 규칙이 없었다.** 왕복 비용(수수료+슬리피지 약 0.16%)이 거래당 기대수익보다 크다.
+  비트코인만 따로 보면 14·30·45분봉에서도 기준을 통과한 규칙이 나왔다(3단계).
 - **처음 고른 25개 코인은 사후 선택이었다.** 그 목록은 "지금" 큰 코인이라 PEPE·SUI·TAO처럼 오른 뒤 커진 코인이 들어 있어,
   추세추종 규칙이 실제보다 좋아 보였다. 그래서 상장폐지 코인 포함 716개 전체에서 **매일 직전 30일 거래대금 상위 25개**만 거래하는 방식으로 탐색을 다시 했다.
-- **최종 전략** (봇 기본값, `config/rules_strategy.json`): 1시간·4시간·8시간·1일봉의 추세·돌파 규칙 12개.
+- **여러 코인 전략** (이전 기본값, 지금은 `config/rules_strategy_top25.json`): 1시간·4시간·8시간·1일봉의 추세·돌파 규칙 12개.
   5개를 고르려 했지만 기준(2017~2023 성적 + 2024~2025.6에도 플러스)을 통과한 시간 단위가 4개뿐이었다.
 
   | 구간 | 연환산 | 샤프 | 수익 난 날 | 최악의 날 | 최대 낙폭 |
@@ -30,7 +74,7 @@
 
   **정직한 요약: 2024년 이후로는 벌지 못했다(거의 0, 약간 마이너스). 손실은 작게 묶였다.** 실제 돈으로 수익을 기대하고 돌릴 근거는 아직 없다.
 
-### 규칙 봇 실행
+### 규칙 봇 실행 (아래 설명은 여러 코인 전략 기준; 지금 기본값은 3단계의 비트코인 전략)
 
 ```bash
 python -m coinbot.live.rulebot run --network paper              # 실시간 가격, 가상 체결 (키 불필요)
@@ -57,7 +101,8 @@ python -m coinbot.research.scan                                  # 1차: 25개 �
 export COINBOT_RESEARCH_OUT=data/derived/research_pit            # 최종: 매일 상위 25개 코인
 python -m coinbot.research.scan --market spot1h --top-n 25 --tf 60 120 180 240 360 480 720 1440 2880 4320 10080
 python -m coinbot.research.select
-python -m coinbot.research.portfolio --market spot1h --top-n 25 --grid --kill 0.03 --write-strategy --tag pit_top25
+python -m coinbot.research.portfolio --market spot1h --top-n 25 --grid --kill 0.03 --write-strategy \
+    --strategy-out config/rules_strategy_top25.json --tag pit_top25
 unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report  # reports/rules_research.md
 ```
 

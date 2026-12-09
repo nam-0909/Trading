@@ -1,0 +1,13 @@
+{
+ "start": "2026-11-23",
+ "days": 14,
+ "symbols": [
+  "BTCUSDT"
+ ],
+ "rules": 12,
+ "matched": 16,
+ "total": 16,
+ "extra": 0,
+ "closed": 16,
+ "open_at_end": 6
+}
