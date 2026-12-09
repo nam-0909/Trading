@@ -240,6 +240,7 @@ class BotState:
     recovering: bool = False
     reset_level: float = 0.0
     killed_day: int = -1
+    last_ms: int = 0              # the last minute processed (stops are caught up after downtime)
     vpos: dict = field(default_factory=dict)
     sent: dict = field(default_factory=dict)     # last target net qty sent per symbol
     stop_side: dict = field(default_factory=dict)
@@ -344,23 +345,33 @@ class RuleBot:
     def step(self, now_ms: int) -> None:
         self.feed.update(now_ms)
         self._roll_day(now_ms)
-        fresh = {}
+        # every 1m bar since the last processed minute (one bar normally; more after downtime)
+        since = self.st.last_ms if self.st.last_ms else now_ms - MIN_MS
+        since = max(since, now_ms - 1000 * MIN_MS)
+        mins = {}
         for sym in self.s.symbols:
-            lm = self.feed.last_minute(sym)
-            if lm and lm[0] + MIN_MS == now_ms:
-                fresh[sym] = lm
-                self.px[sym] = lm[4]
-                self.broker.mark(sym, *lm[1:])
-        # 1) stops / take-profits of positions opened before this minute (research: stop before tp)
+            rows = self.feed.minutes(sym, since)
+            if len(rows):
+                mins[sym] = rows
+                for r in rows:
+                    self.broker.mark(sym, r[1], r[2], r[3], r[4])
+                self.px[sym] = float(rows[-1, 4])
+        # 1) stops / take-profits of positions opened before these minutes (research: stop before tp)
         for v in list(self.st.vpos.values()):
-            m = fresh.get(v.symbol)
-            if m is None:
+            rows = mins.get(v.symbol)
+            if rows is None:
                 continue
-            _, o, h, low, _c = m
-            if v.stop and ((v.d > 0 and low <= v.stop) or (v.d < 0 and h >= v.stop)):
-                self._book_exit(v, min(o, v.stop) if v.d > 0 else max(o, v.stop), now_ms, "stop")
-            elif v.tp and ((v.d > 0 and h >= v.tp) or (v.d < 0 and low <= v.tp)):
-                self._book_exit(v, max(o, v.tp) if v.d > 0 else min(o, v.tp), now_ms, "take-profit")
+            for ts, o, h, low, _c in rows:
+                if ts < v.opened:
+                    continue
+                t_exit = int(ts) + MIN_MS
+                if v.stop and ((v.d > 0 and low <= v.stop) or (v.d < 0 and h >= v.stop)):
+                    self._book_exit(v, min(o, v.stop) if v.d > 0 else max(o, v.stop), t_exit, "stop")
+                    break
+                if v.tp and ((v.d > 0 and h >= v.tp) or (v.d < 0 and low <= v.tp)):
+                    self._book_exit(v, max(o, v.tp) if v.d > 0 else min(o, v.tp), t_exit, "take-profit")
+                    break
+        self.st.last_ms = now_ms
         # 2) bar closes
         for tf, slots in self.by_tf.items():
             if now_ms % (tf * MIN_MS) == 0:

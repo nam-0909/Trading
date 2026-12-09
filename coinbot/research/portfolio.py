@@ -236,6 +236,8 @@ def main() -> None:
     ap.add_argument("--tag", default="")
     ap.add_argument("--write-strategy", action="store_true", help="write config/rules_strategy.json for the bot")
     ap.add_argument("--grid", action="store_true", help="choose volatility target, daily cap and kill switch in-sample")
+    ap.add_argument("--since", default=None, help="ignore trades opened before this date (legacy data is thin early)")
+    ap.add_argument("--until", default=None, help="ignore trades opened after this date")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     sel = json.loads(open(args.selection).read())
@@ -278,6 +280,10 @@ def main() -> None:
                 trades.append(np.column_stack([tr, np.full(len(tr), syms.index(sym))]))
                 log.info("%s %dm: %d trades", sym, tf, len(tr))
     T = np.concatenate(trades)
+    if args.since:
+        T = T[T[:, 1] >= pd.Timestamp(args.since, tz="UTC").value // 1_000_000]
+    if args.until:
+        T = T[T[:, 1] < pd.Timestamp(args.until, tz="UTC").value // 1_000_000]
     slot, t_in, t_out, net = T[:, 0].astype(np.int64), T[:, 1].astype(np.int64), T[:, 2].astype(np.int64), T[:, 4]
     dr, entry_px, exit_px, coin = T[:, 3], T[:, 5], T[:, 6], T[:, 7].astype(np.int64)
     share = np.array([s["share"] for s in slots])

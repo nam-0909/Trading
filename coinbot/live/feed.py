@@ -161,3 +161,11 @@ class Feed:
             return None
         r = df.iloc[-1]
         return int(r["ts"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"])
+
+    def minutes(self, symbol: str, since_ms: int) -> np.ndarray:
+        """1m bars with open time >= since_ms as rows (ts, open, high, low, close)."""
+        df = self.store.get((symbol, 1))
+        if df is None or len(df) == 0:
+            return np.zeros((0, 5))
+        df = df[df["ts"] >= since_ms]
+        return df[["ts", "open", "high", "low", "close"]].to_numpy(np.float64)

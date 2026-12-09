@@ -76,7 +76,7 @@ def test_feed_bars_match_research_resampling():
 
 def strategy(slots, symbols, lev=1.0, risk=None):
     return RB.Strategy([RB.Slot(i, tf, rule, side, share) for i, (tf, rule, side, share) in enumerate(slots)],
-                       lev, risk or RB.Risk(daily_cap=1e9, dd=1e9), symbols)
+                       lev, risk or RB.Risk(daily_cap=1e9, kill=1e9, dd=1e9), symbols)
 
 
 def test_paper_net_accounting():
