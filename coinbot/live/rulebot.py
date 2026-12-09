@@ -5,6 +5,9 @@
     python -m coinbot.live.rulebot run --network live --live             # real money (both flags needed)
     python -m coinbot.live.rulebot replay --start 2026-11-20 --days 2    # history through the same code
 
+Manual control: create state/STOP to stop opening positions, state/FLATTEN to close everything and exit.
+State and trade log: state/rulebot_state_<network>.json, state/rulebot_trades_<network>.csv.
+
 How it trades (the same as research/sim.py and research/portfolio.py):
   * when a k-minute bar closes (epoch-aligned), every rule of the k-minute sleeve is evaluated on every
     coin with the research code: same bars, same indicators, same signal functions
@@ -34,7 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from coinbot.config import DATA, ROOT
+from coinbot.config import DATA, ROOT, STATE
 from coinbot.live.feed import Feed, binance_fetch, replay_fetch
 from coinbot.research.ind import Ctx
 from coinbot.research.rules import Rule, conditions, signals
@@ -249,7 +252,7 @@ class BotState:
 class RuleBot:
     def __init__(self, strat: Strategy, broker, feed: Feed, state_path: Path | None = None,
                  trades_path: Path | None = None, fee: float = 0.0005, slip: float = 0.0003,
-                 min_order: float = 6.0):
+                 min_order: float = 6.0, control_dir: Path | None = None):
         self.s = strat
         self.broker = broker
         self.feed = feed
@@ -257,6 +260,7 @@ class RuleBot:
         self.trades_path = trades_path
         self.cost = fee + slip
         self.min_order = min_order
+        self.control_dir = control_dir        # STOP: no new positions; FLATTEN: close everything and exit
         self.by_tf: dict[int, list[Slot]] = {}
         for sl in strat.slots:
             self.by_tf.setdefault(sl.tf, []).append(sl)
@@ -329,7 +333,12 @@ class RuleBot:
                    "opened": pd.Timestamp(v.opened, unit="ms", tz="UTC").isoformat(),
                    "opened_ms": v.opened, "exit_ms": now_ms})
 
+    def _flag(self, name: str) -> bool:
+        return bool(self.control_dir) and (Path(self.control_dir) / name).exists()
+
     def _may_open(self, now_ms: int) -> bool:
+        if self._flag("STOP"):
+            return False
         st = self.st
         day = now_ms // DAY_MS
         if day <= st.paused_until or st.killed_day == day:
@@ -383,9 +392,14 @@ class RuleBot:
             for v in list(self.st.vpos.values()):
                 self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "kill switch")
             self.st.killed_day = self.st.day
+        if self._flag("FLATTEN"):
+            for v in list(self.st.vpos.values()):
+                self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "flatten")
         # 4) exchange to target
         self._rebalance(now_ms)
         self.save()
+        if self._flag("FLATTEN"):
+            raise SystemExit("FLATTEN: all positions closed, bot stopped")
 
     def _on_bar(self, tf: int, slots: list[Slot], now_ms: int) -> None:
         btc = self.feed.bars("BTCUSDT", tf)
@@ -499,7 +513,9 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None
     feed = make_feed(strat, binance_fetch(client), pause=0.05)
     now = int(time.time() * 1000) // MIN_MS * MIN_MS
     feed.warmup(now)
-    bot = RuleBot(strat, broker, feed, DATA / f"rulebot_state_{network}.json", DATA / f"rulebot_trades_{network}.csv")
+    STATE.mkdir(parents=True, exist_ok=True)
+    bot = RuleBot(strat, broker, feed, STATE / f"rulebot_state_{network}.json", STATE / f"rulebot_trades_{network}.csv",
+                  control_dir=STATE)
     log.info("rule bot on %s: %d rules on %s, %d coins, leverage %.2f", broker.name, len(strat.slots),
              ", ".join(f"{k}m" for k in strat.tfs), len(strat.symbols), strat.leverage)
     while True:
@@ -507,6 +523,8 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None
         time.sleep(max(0.0, (nxt - time.time() * 1000) / 1000 + 3.0))   # let the exchange close the bar
         try:
             bot.step(nxt)
+        except SystemExit:
+            raise
         except Exception:
             log.exception("step failed; retrying next minute")
 

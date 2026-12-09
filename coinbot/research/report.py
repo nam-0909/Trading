@@ -1,0 +1,151 @@
+"""Korean report of the timeframe-ladder rule research: reports/rules_research.md
+
+    python -m coinbot.research.report
+"""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+from coinbot.config import ROOT
+from coinbot.research.scan import OUT
+
+REPORT = ROOT / "reports" / "rules_research.md"
+SIDE = {"long": "롱", "short": "숏", "both": "롱+숏"}
+
+
+def tf_name(k: int) -> str:
+    if k % 10080 == 0:
+        return f"{k // 10080}주봉"
+    if k % 1440 == 0:
+        return f"{k // 1440}일봉"
+    if k % 60 == 0:
+        return f"{k // 60}시간봉"
+    if k > 60 and k % 30 == 0:
+        return f"{k / 60:g}시간봉"
+    return f"{k}분봉"
+
+
+def pct(x, nd=1, sign=True) -> str:
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return "-"
+    return f"{100 * x:+.{nd}f}%" if sign else f"{100 * x:.{nd}f}%"
+
+
+def load_json(name: str) -> dict | None:
+    p = OUT / name
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def tf_table() -> str:
+    rows = []
+    for p in sorted(OUT.glob("summary_*m.parquet"), key=lambda p: int(p.stem.split("_")[1][:-1])):
+        k = int(p.stem.split("_")[1][:-1])
+        df = pd.read_parquet(p)
+        df = df[df["mode"] == "market"]
+        ok = df[df.IS_trades >= 250]
+        if not len(ok):
+            continue
+        b = ok.sort_values("IS_sharpe", ascending=False).iloc[0]
+        pos_val = (ok.sort_values("IS_sharpe", ascending=False).head(20).VAL_sharpe > 0).mean()
+        rows.append(f"| {tf_name(k)} | {(df.IS_mean_bp > 0).mean() * 100:.0f}% | {b.rule} ({SIDE[b.side]}) | "
+                    f"{b.IS_sharpe:.2f} | {b.VAL_sharpe:.2f} | {b.IS_mean_bp:.1f} | {pos_val * 100:.0f}% |")
+    head = ("| 시간 단위 | 비용 후 거래당 평균이 플러스인 후보 비율 | 2017~2023 최고 규칙 | 그 규칙 샤프 (2017~2023) | "
+            "같은 규칙 샤프 (2024~2025.6, 미사용) | 거래당 순수익 bp | 상위 20개 중 2024~2025에도 플러스 |\n"
+            "|---|---|---|---|---|---|---|\n")
+    return head + "\n".join(rows)
+
+
+def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL")) -> str:
+    label = {"IS": "2017~2023 (규칙·설정 선택)", "VAL": "2024.01~2025.06 (시간 단위 선택)",
+             "TEST": "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체", "PRE2017": "2014~2017 (다른 거래소 기록)"}
+    out = ["| 구간 | 연환산 | 샤프 | 수익 난 날 (거래한 날 중) | 최악의 날 | 최악의 주 | 최악의 달 | 수익 난 달 | 최대 낙폭 | -2% 넘게 잃은 날 |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    for n in names:
+        st = res["periods"].get(n)
+        if not st:
+            continue
+        out.append(f"| {label[n]} | {pct(st['cagr'])} | {st['sharpe']:.2f} | {pct(st['pos_days_traded'], 0, False)} | "
+                   f"{pct(st['worst_day'], 2)} | {pct(st['worst_week'], 2)} | {pct(st['worst_month'], 2)} | "
+                   f"{pct(st['pos_months'], 0, False)} | {pct(st['max_drawdown'])} | {st['days_below_-2pct']}일 |")
+    return "\n".join(out)
+
+
+def main() -> None:
+    sel = load_json("selection.json")
+    base = load_json("portfolio_spot_x1.json")
+    lines = ["# 규칙 탐색 보고서: 1분봉부터 1주봉까지 44개 시간 단위", ""]
+    lines += [
+        "## 무엇을 했나",
+        "- **데이터**: 바이낸스 현물 25개 코인의 1분봉 전체(2017.07~2026.12.08)에서 모든 시간 단위를 직접 만들었다. "
+        "2017년 이전은 바이낸스가 없었으므로 비트스탬프(BTC, 2011~)와 비트파이넥스(LTC·ETH·XRP·ZEC·DASH)의 1분봉으로 따로 확인했다.",
+        "- **시간 단위 44개**: 1·2·3…30분봉(1분씩 늘려 가며), 40·45분, 1·1.5·2·3·4·6·8·12시간, 1·2·3일, 1주.",
+        "- **규칙 494개 × 롱/숏/양방향**: 볼린저밴드(되돌림·돌파·수축), 이동평균 교차, 돈치안 돌파, RSI·RSI(2), MACD, 스토캐스틱, "
+        "켈트너, Z점수, 시계열 모멘텀, 급등락 추종/역추세, 연속 봉, BTC 선행, 눌림목, 박스권, 매수세(테이커) 등 20개 계열 106개, "
+        "지정가(메이커) 변형 12개, 그리고 20개 조건(RSI<30, %B<0, 거래량 급증, ADX, 200EMA 위/아래, BTC 추세 등)의 2개 조합 376개를 "
+        "새로 만들어 같이 시험했다. 모두 44개 시간 단위 × 25개 코인에 돌렸다(후보 약 6만 5천 개).",
+        "- **비용을 모두 뺐다**: 수수료 0.05% + 슬리피지 0.03% (매수·매도 각각), 손절·갭 청산 시 0.02% 추가, 롱은 8시간마다 펀딩 0.01%(숏은 받는 펀딩을 계산하지 않음).",
+        "- **과최적화를 막는 순서**: ① 2017~2023 데이터로만 각 시간 단위의 규칙을 고르고(거래 250회 이상, 7년 중 5년 이상 플러스, "
+        "코인 60% 이상에서 플러스, 거래당 순수익 6bp 이상), ② 고른 적 없는 2024.01~2025.06 성적으로 시간 단위 5개를 뽑고, "
+        "③ 2025.07~2026.12는 마지막에 **한 번만** 돌렸다.",
+        "",
+        "## 시간 단위별 결과",
+        "짧은 시간 단위일수록 거래당 기대수익이 비용(왕복 약 0.16%)보다 작다. 1~5분봉에서 비용 후 플러스인 후보는 거의 없고, "
+        "2017~2023에 좋아 보였던 규칙도 2024년 이후에는 크게 마이너스였다.",
+        "",
+        tf_table(),
+        "",
+    ]
+    if sel:
+        lines += ["## 고른 5개 시간 단위와 규칙", ""]
+        lines += ["| 시간 단위 | 규칙 (계열) | 방향 | 비중 | 2017~2023 샤프 | 2024~2025.6 샤프 | 거래당 순수익(bp, 2017~2023) |",
+                  "|---|---|---|---|---|---|---|"]
+        for c in sel["chosen"]:
+            for r in c["rules"]:
+                lines.append(f"| {tf_name(c['tf_min'])} | {r['rule']} ({r['family']}) | {SIDE[r['side']]} | {r['weight']:.2f} | "
+                             f"{r['IS_sharpe']:.2f} | {r['VAL_sharpe']:.2f} | {r['IS_mean_bp']:.1f} |")
+        lines += ["", "시간 단위별 묶음(슬리브) 성적:", "",
+                  "| 시간 단위 | 2017~2023 샤프 | 수익 난 날 | 2024~2025.6 샤프 | 수익 난 날 | 하루 거래 수 |", "|---|---|---|---|---|---|"]
+        for c in sel["chosen"]:
+            m = c["metrics"]
+            lines.append(f"| {tf_name(c['tf_min'])} | {m['IS']['sharpe']:.2f} | {pct(m['IS']['pos_days'], 0, False)} | "
+                         f"{m['VAL']['sharpe']:.2f} | {pct(m['VAL']['pos_days'], 0, False)} | {m['VAL']['per_day']:.1f} |")
+        lines.append("")
+    if base:
+        r = base["risk"]
+        lines += ["## 포트폴리오 결과 (매일 시가평가, 비용 포함)", "",
+                  f"- 레버리지(전체 노출 배수) {base['leverage']:.2f}배: 2017~2023의 하루 변동성이 {pct(r['target_daily_vol'], 1, False)}가 되도록 정했다.",
+                  f"- 하루 손실 한도: 그날 확정 손실이 {pct(r['daily_cap'], 0, False)}에 닿으면 자정(UTC)까지 신규 진입 금지. "
+                  f"보유 포지션 평가손익 포함 {pct(r['kill'], 0, False)} 손실이면 전부 청산(킬 스위치, 시뮬레이션은 1시간마다 확인, 봇은 1분마다).",
+                  f"- 낙폭 브레이크: 최고점 대비 -{100 * r['dd']:.0f}%면 절반 크기, -{200 * r['dd']:.0f}%면 {r['pause_days']}일 휴식.",
+                  f"- 거래 {base['trades_taken']:,}건 (킬 스위치로 중간 청산 {base['trades_cut_by_kill_switch']:,}건)", "",
+                  period_table(base), ""]
+        yrs = base["years"]
+        lines += ["연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in yrs.items()), ""]
+        mr = base["months_recent"]
+        lines += ["최근 24개월: " + ", ".join(f"{k} {pct(v)}" for k, v in mr.items()), ""]
+    stress = [("portfolio_spot_x2.json", "슬리피지 2배 (0.06%×2)"), ("portfolio_spot_x3.json", "슬리피지 3배 (0.09%×2)"),
+              ("portfolio_um_x1.json", "선물(무기한) 가격으로 다시 계산"), ("portfolio_spot_x1_nocap.json", "손실 한도·킬 스위치 끔")]
+    got = [(load_json(f), t) for f, t in stress]
+    got = [(j, t) for j, t in got if j]
+    if got:
+        lines += ["## 스트레스 테스트", "", "| 조건 | 구간 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 | 수익 난 날 |", "|---|---|---|---|---|---|---|"]
+        for j, t in got:
+            for n in ("VAL", "TEST"):
+                st = j["periods"].get(n)
+                if st:
+                    lines.append(f"| {t} | {n} | {pct(st['cagr'])} | {st['sharpe']:.2f} | {pct(st['worst_day'], 2)} | "
+                                 f"{pct(st['max_drawdown'])} | {pct(st['pos_days_traded'], 0, False)} |")
+        lines.append("")
+    leg = load_json("portfolio_legacy_x1.json")
+    if leg:
+        lines += ["## 2017년 이전 (다른 거래소 기록, 2014~바이낸스 상장 전)", "", period_table(leg, ("ALL",)),
+                  "", "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items()), ""]
+    REPORT.write_text("\n".join(lines) + "\n")
+    print(f"wrote {REPORT}")
+
+
+if __name__ == "__main__":
+    main()
