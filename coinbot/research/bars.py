@@ -28,8 +28,9 @@ def load_1m(symbol: str, market: str = "spot") -> pd.DataFrame:
     return df
 
 
-def resample_minutes(m1: pd.DataFrame, k: int) -> pd.DataFrame:
-    """Aggregate 1m rows (with a 'ts' ms column) into k-minute bars. Drops a final unfinished bar."""
+def resample_minutes(m1: pd.DataFrame, k: int, base: int = 1) -> pd.DataFrame:
+    """Aggregate rows of `base`-minute bars (with a 'ts' ms column; usually 1m) into k-minute bars.
+    k must be a multiple of base. Drops a final unfinished bar."""
     ts = m1["ts"].to_numpy(np.int64)
     g = ts // (k * MIN_MS)
     starts = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
@@ -45,7 +46,7 @@ def resample_minutes(m1: pd.DataFrame, k: int) -> pd.DataFrame:
     df = pd.DataFrame(out, index=pd.to_datetime(bar_open, unit="ms", utc=True))
     df.index.name = "time"
     # the last group is complete only if its final minute is present
-    if len(df) and ts[-1] + MIN_MS < bar_open[-1] + k * MIN_MS:
+    if len(df) and ts[-1] + base * MIN_MS < bar_open[-1] + k * MIN_MS:
         df = df.iloc[:-1]
     return df
 

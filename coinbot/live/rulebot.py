@@ -1,0 +1,529 @@
+"""Rule bot: trades the chosen timeframe sleeves on Binance USDⓈ-M futures, or on paper.
+
+    python -m coinbot.live.rulebot run --network paper                   # real prices, simulated fills
+    python -m coinbot.live.rulebot run --network testnet                 # Binance futures testnet
+    python -m coinbot.live.rulebot run --network live --live             # real money (both flags needed)
+    python -m coinbot.live.rulebot replay --start 2026-11-20 --days 2    # history through the same code
+
+How it trades (the same as research/sim.py and research/portfolio.py):
+  * when a k-minute bar closes (epoch-aligned), every rule of the k-minute sleeve is evaluated on every
+    coin with the research code: same bars, same indicators, same signal functions
+  * each (rule, coin, direction) holds at most one virtual position: entry at the bar close; stop and
+    take-profit at sl x ATR and tp x ATR; exit on the rule's exit signal or after its maximum holding time
+  * stops are checked every minute on the last 1-minute bar's high and low
+  * the exchange holds only the net of all virtual positions of a coin: one market order per coin brings
+    it to the target, and a wide exchange-side stop (disaster stop) covers the time the bot is down
+Risk (the same rules as the portfolio replay):
+  * size from the equity at 00:00 UTC, leverage from the strategy file (set for a volatility target)
+  * daily cap: after the day's realized loss reaches daily_cap no new position opens until 00:00 UTC
+  * kill switch: at 2 x daily_cap down for the day including open positions, everything is closed
+  * drawdown brake: half size below the peak by dd; pause for pause_days below it by 2 x dd
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import logging
+import math
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from coinbot.config import DATA, ROOT
+from coinbot.live.feed import Feed, binance_fetch, replay_fetch
+from coinbot.research.ind import Ctx
+from coinbot.research.rules import Rule, conditions, signals
+
+log = logging.getLogger("rulebot")
+MIN_MS = 60_000
+DAY_MS = 86_400_000
+STRATEGY = ROOT / "config" / "rules_strategy.json"
+
+
+# ---------------------------------------------------------------- strategy
+@dataclass
+class Slot:
+    idx: int
+    tf: int
+    rule: Rule
+    side: str          # long / short / both
+    share: float       # fraction of equity for this rule over all coins, before leverage
+
+
+@dataclass
+class Risk:
+    daily_cap: float = 0.01
+    dd: float = 0.05
+    pause_days: int = 3
+    kill_mult: float = 2.0          # kill switch at kill_mult x daily_cap including open positions
+    disaster: float = 0.15          # exchange-side stop this far from the price when the net position opens
+
+
+@dataclass
+class Strategy:
+    slots: list[Slot]
+    leverage: float
+    risk: Risk
+    symbols: list[str]
+
+    @property
+    def tfs(self) -> list[int]:
+        return sorted({s.tf for s in self.slots})
+
+
+def rule_from_dict(d: dict) -> Rule:
+    return Rule(d["name"], d.get("family", ""), dict(d["params"]), d.get("mode", "market"))
+
+
+def load_strategy(path: Path = STRATEGY) -> Strategy:
+    js = json.loads(Path(path).read_text())
+    slots = [Slot(i, int(s["tf_min"]), rule_from_dict(s["rule"]), s["side"], float(s["share"]))
+             for i, s in enumerate(js["slots"])]
+    for s in slots:
+        if s.rule.mode != "market":
+            raise ValueError(f"slot {s.idx}: only market-order rules can be traded by the bot")
+    risk = Risk(**{k: v for k, v in js.get("risk", {}).items() if k in Risk.__dataclass_fields__})
+    return Strategy(slots, float(js["leverage"]), risk, list(js["symbols"]))
+
+
+# ---------------------------------------------------------------- brokers (net position per coin)
+class PaperNet:
+    """Fills at the given price plus slippage and taker fee; checks disaster stops on 1m bars."""
+
+    name = "paper"
+
+    def __init__(self, cash: float, fee: float = 0.0005, slip: float = 0.0003):
+        self.cash, self.fee, self.slip = cash, fee, slip
+        self.qty: dict[str, float] = {}
+        self.px: dict[str, float] = {}
+        self.stops: dict[str, float] = {}
+
+    def mark(self, symbol: str, o: float, h: float, low: float, c: float) -> None:
+        q = self.qty.get(symbol, 0.0)
+        lvl = self.stops.get(symbol)
+        if q and lvl and ((q > 0 and low <= lvl) or (q < 0 and h >= lvl)):
+            px = min(o, lvl) if q > 0 else max(o, lvl)
+            log.warning("paper: disaster stop %s at %.6g", symbol, px)
+            self._fill(symbol, -q, px)
+            self.stops.pop(symbol, None)
+        self.px[symbol] = c
+
+    def equity(self) -> float:
+        return self.cash + sum(q * self.px.get(s, 0.0) for s, q in self.qty.items())
+
+    def net(self) -> dict[str, float]:
+        return {s: q for s, q in self.qty.items() if q}
+
+    def _fill(self, symbol: str, dq: float, px: float) -> float:
+        fill = px * (1 + self.slip * np.sign(dq))
+        self.cash -= dq * fill + abs(dq) * fill * self.fee
+        self.qty[symbol] = self.qty.get(symbol, 0.0) + dq
+        if abs(self.qty[symbol]) < 1e-12:
+            self.qty[symbol] = 0.0
+        return fill
+
+    def trade(self, symbol: str, dq: float, px: float) -> float | None:
+        return self._fill(symbol, dq, px)
+
+    def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
+        if net_qty == 0 or level is None:
+            self.stops.pop(symbol, None)
+        else:
+            self.stops[symbol] = level
+
+    def book(self) -> dict:
+        return {"cash": self.cash, "qty": self.qty, "px": self.px, "stops": self.stops}
+
+    def restore(self, b: dict) -> None:
+        self.cash, self.qty, self.px, self.stops = b["cash"], b["qty"], b["px"], b.get("stops", {})
+
+
+class BinanceNet:
+    """USDⓈ-M perpetuals, one-way mode, isolated margin; the exchange position is the truth."""
+
+    def __init__(self, client, leverage: int = 5):
+        self.c = client
+        self.leverage = leverage
+        self.name = f"binance-{client.mode}"
+        self._prepared: set = set()
+        self._pos: dict | None = None
+
+    def mark(self, symbol, o, h, low, c) -> None:
+        pass
+
+    def equity(self) -> float:
+        b = self.c.balance_usdt()
+        return b["balance"] + b["unrealized"]
+
+    def net(self) -> dict[str, float]:
+        return {s: p["qty"] for s, p in self.c.positions().items()}
+
+    def _prepare(self, symbol: str) -> None:
+        if symbol not in self._prepared:
+            self.c.set_margin_type(symbol, "ISOLATED")
+            self.c.set_leverage(symbol, self.leverage)
+            self._prepared.add(symbol)
+
+    def trade(self, symbol: str, dq: float, px: float) -> float | None:
+        from coinbot.exchange.binance_futures import qty_for_notional
+        self._prepare(symbol)
+        rules = self.c.rules(symbol)
+        cur = self.net().get(symbol, 0.0)
+        target = cur + dq
+        fills = []
+        # never flip in one order: first reduce (reduce-only), then open the rest
+        if cur and (target == 0 or np.sign(target) != np.sign(cur) or abs(target) < abs(cur)):
+            red = min(abs(dq), abs(cur))
+            q = rules.round_qty(red)
+            if q > 0:
+                r = self.c.market_order(symbol, "SELL" if cur > 0 else "BUY", q, reduce_only=True)
+                fills.append(float(r.get("avgPrice") or 0) or px)
+            dq = target if np.sign(target) != np.sign(cur) else 0.0
+        if dq:
+            q = qty_for_notional(rules, abs(dq) * px, px)
+            if q > 0:
+                r = self.c.market_order(symbol, "BUY" if dq > 0 else "SELL", q)
+                fills.append(float(r.get("avgPrice") or 0) or px)
+            else:
+                log.info("%s: order %.6g below the exchange minimum, skipped", symbol, dq)
+        return fills[-1] if fills else None
+
+    def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
+        self.c.cancel_all(symbol)
+        if net_qty and level:
+            rules = self.c.rules(symbol)
+            side = "SELL" if net_qty > 0 else "BUY"
+            try:
+                self.c.stop_order(symbol, side, "STOP_MARKET", rules.round_price(level))
+            except Exception as e:      # the bot's own stops still work; log loudly
+                log.error("%s: disaster stop not placed: %s", symbol, e)
+
+    def book(self) -> dict:
+        return {}
+
+    def restore(self, b: dict) -> None:
+        pass
+
+
+# ---------------------------------------------------------------- the bot
+@dataclass
+class VPos:
+    slot: int
+    symbol: str
+    d: int
+    qty: float
+    entry: float
+    stop: float          # 0 = none
+    tp: float            # 0 = none
+    hold: int            # max bars, 0 = none
+    held: int = 0
+    opened: int = 0      # ms
+
+    @property
+    def key(self) -> str:
+        return f"{self.slot}|{self.symbol}|{self.d}"
+
+
+@dataclass
+class BotState:
+    day: int = -1
+    day_start: float = 0.0
+    day_real: float = 0.0
+    real_eq: float = 0.0          # equity counted from closed virtual trades (drives the brake)
+    peak: float = 0.0
+    paused_until: int = -1        # day index
+    recovering: bool = False
+    reset_level: float = 0.0
+    killed_day: int = -1
+    vpos: dict = field(default_factory=dict)
+    sent: dict = field(default_factory=dict)     # last target net qty sent per symbol
+    stop_side: dict = field(default_factory=dict)
+
+
+class RuleBot:
+    def __init__(self, strat: Strategy, broker, feed: Feed, state_path: Path | None = None,
+                 trades_path: Path | None = None, fee: float = 0.0005, slip: float = 0.0003,
+                 min_order: float = 6.0):
+        self.s = strat
+        self.broker = broker
+        self.feed = feed
+        self.state_path = state_path
+        self.trades_path = trades_path
+        self.cost = fee + slip
+        self.min_order = min_order
+        self.by_tf: dict[int, list[Slot]] = {}
+        for sl in strat.slots:
+            self.by_tf.setdefault(sl.tf, []).append(sl)
+        self.st = BotState()
+        self.px: dict[str, float] = {}
+        self.closed: list[dict] = []
+        if state_path and Path(state_path).exists():
+            js = json.loads(Path(state_path).read_text())
+            vp = {k: VPos(**v) for k, v in js.pop("vpos").items()}
+            book = js.pop("broker", None)
+            self.st = BotState(**js, vpos=vp)
+            if book:
+                broker.restore(book)
+
+    # ---- persistence and logging
+    def save(self) -> None:
+        if not self.state_path:
+            return
+        js = asdict(self.st)
+        js["vpos"] = {k: asdict(v) for k, v in self.st.vpos.items()}
+        js["broker"] = self.broker.book()
+        tmp = Path(self.state_path).with_suffix(".tmp")
+        tmp.write_text(json.dumps(js))
+        tmp.replace(self.state_path)
+
+    def _log(self, row: dict) -> None:
+        self.closed.append(row)
+        if not self.trades_path:
+            return
+        new = not Path(self.trades_path).exists()
+        with open(self.trades_path, "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(row))
+            if new:
+                w.writeheader()
+            w.writerow(row)
+
+    # ---- day roll and risk
+    def _roll_day(self, now_ms: int) -> None:
+        day = now_ms // DAY_MS
+        if day == self.st.day:
+            return
+        eq = self.broker.equity()
+        if self.st.day < 0:
+            self.st.real_eq = self.st.peak = self.st.reset_level = eq
+        self.st.day, self.st.day_start, self.st.day_real = day, eq, 0.0
+        log.info("new day %s: equity %.2f, open virtual positions %d", pd.Timestamp(now_ms, unit="ms").date(),
+                 eq, len(self.st.vpos))
+
+    def _book_exit(self, v: VPos, px: float, now_ms: int, why: str) -> None:
+        gross = v.d * v.qty * (px - v.entry)
+        costs = v.qty * (px + v.entry) * self.cost
+        pnl = gross - costs
+        st = self.st
+        st.day_real += pnl
+        st.real_eq += pnl
+        st.peak = max(st.peak, st.real_eq)
+        day = now_ms // DAY_MS
+        if st.real_eq < st.peak * (1 - 2 * self.s.risk.dd) and st.paused_until < day:
+            st.paused_until = day + self.s.risk.pause_days
+            st.peak = st.reset_level = st.real_eq
+            st.recovering = True
+            log.warning("drawdown brake: trading paused until day %d", st.paused_until)
+        if st.recovering and st.real_eq > st.reset_level * (1 + self.s.risk.dd):
+            st.recovering = False
+        del st.vpos[v.key]
+        sl = self.s.slots[v.slot]
+        self._log({"time": pd.Timestamp(now_ms, unit="ms", tz="UTC").isoformat(), "symbol": v.symbol,
+                   "tf_min": sl.tf, "rule": sl.rule.key(), "dir": v.d, "qty": v.qty, "entry": v.entry,
+                   "exit": px, "pnl": pnl, "ret": v.d * (px / v.entry - 1) - 2 * self.cost, "why": why,
+                   "opened": pd.Timestamp(v.opened, unit="ms", tz="UTC").isoformat(),
+                   "opened_ms": v.opened, "exit_ms": now_ms})
+
+    def _may_open(self, now_ms: int) -> bool:
+        st = self.st
+        day = now_ms // DAY_MS
+        if day <= st.paused_until or st.killed_day == day:
+            return False
+        return st.day_real > -self.s.risk.daily_cap * st.day_start
+
+    def _size(self) -> float:
+        st = self.st
+        half = st.recovering or st.real_eq < st.peak * (1 - self.s.risk.dd)
+        return st.day_start * self.s.leverage / max(len(self.s.symbols), 1) * (0.5 if half else 1.0)
+
+    # ---- one step per closed minute
+    def step(self, now_ms: int) -> None:
+        self.feed.update(now_ms)
+        self._roll_day(now_ms)
+        fresh = {}
+        for sym in self.s.symbols:
+            lm = self.feed.last_minute(sym)
+            if lm and lm[0] + MIN_MS == now_ms:
+                fresh[sym] = lm
+                self.px[sym] = lm[4]
+                self.broker.mark(sym, *lm[1:])
+        # 1) stops / take-profits of positions opened before this minute (research: stop before tp)
+        for v in list(self.st.vpos.values()):
+            m = fresh.get(v.symbol)
+            if m is None:
+                continue
+            _, o, h, low, _c = m
+            if v.stop and ((v.d > 0 and low <= v.stop) or (v.d < 0 and h >= v.stop)):
+                self._book_exit(v, min(o, v.stop) if v.d > 0 else max(o, v.stop), now_ms, "stop")
+            elif v.tp and ((v.d > 0 and h >= v.tp) or (v.d < 0 and low <= v.tp)):
+                self._book_exit(v, max(o, v.tp) if v.d > 0 else min(o, v.tp), now_ms, "take-profit")
+        # 2) bar closes
+        for tf, slots in self.by_tf.items():
+            if now_ms % (tf * MIN_MS) == 0:
+                self._on_bar(tf, slots, now_ms)
+        # 3) kill switch on marked equity
+        eq = self.broker.equity()
+        if self.st.killed_day != self.st.day and eq < self.st.day_start * (1 - self.s.risk.kill_mult * self.s.risk.daily_cap):
+            log.warning("kill switch: equity %.2f vs day start %.2f, closing everything", eq, self.st.day_start)
+            for v in list(self.st.vpos.values()):
+                self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "kill switch")
+            self.st.killed_day = self.st.day
+        # 4) exchange to target
+        self._rebalance(now_ms)
+        self.save()
+
+    def _on_bar(self, tf: int, slots: list[Slot], now_ms: int) -> None:
+        btc = self.feed.bars("BTCUSDT", tf)
+        btc = btc[["open", "high", "low", "close"]] if len(btc) else None
+        may_open = self._may_open(now_ms)
+        size = self._size()
+        for sym in self.s.symbols:
+            bars = self.feed.bars(sym, tf)
+            if len(bars) < 300 or bars.index[-1].value // 1_000_000 + tf * MIN_MS != now_ms:
+                continue                               # stale or too little history: no decision
+            x = Ctx(bars, tf * MIN_MS, None if sym == "BTCUSDT" else btc)
+            cond = conditions(x)
+            j = x.n - 1
+            c, nt = float(x.c[j]), float(x.natr()[j])
+            for sl in slots:
+                s = signals(sl.rule, x, cond)
+                dirs = (1, -1) if sl.side == "both" else ((1,) if sl.side == "long" else (-1,))
+                for d in dirs:
+                    key = f"{sl.idx}|{sym}|{d}"
+                    v = self.st.vpos.get(key)
+                    if v is not None:
+                        v.held += 1
+                        ex = bool(s["lx"][j]) if d > 0 else bool(s["sx"][j])
+                        if ex:
+                            self._book_exit(v, c, now_ms, "signal")
+                        elif int(s["hold"]) > 0 and v.held >= int(s["hold"]):
+                            self._book_exit(v, c, now_ms, "max hold")
+                    if key in self.st.vpos or not may_open or not (0 < nt < 1):
+                        continue
+                    go = bool(s["le"][j]) if d > 0 else bool(s["se"][j])
+                    if not go:
+                        continue
+                    qty = size * sl.share / c
+                    slk, tpk = float(s["sl"]), float(s["tp"])
+                    self.st.vpos[key] = VPos(sl.idx, sym, d, qty, c,
+                                             c * (1 - d * slk * nt) if slk > 0 else 0.0,
+                                             c * (1 + d * tpk * nt) if tpk > 0 else 0.0,
+                                             int(s["hold"]), 0, now_ms)
+
+    def _rebalance(self, now_ms: int) -> None:
+        target: dict[str, float] = {}
+        for v in self.st.vpos.values():
+            target[v.symbol] = target.get(v.symbol, 0.0) + v.d * v.qty
+        cur = self.broker.net()
+        for sym in set(target) | set(cur) | set(self.st.sent):
+            px = self.px.get(sym)
+            if not px:
+                continue
+            t, c = target.get(sym, 0.0), cur.get(sym, 0.0)
+            sent = self.st.sent.get(sym, 0.0)
+            if c == 0 and sent != 0 and t != 0 and abs(sent) * px >= self.min_order:
+                # the exchange closed it (disaster stop or liquidation): drop the virtual positions
+                log.warning("%s: position closed outside the bot; dropping its virtual positions", sym)
+                for v in [v for v in self.st.vpos.values() if v.symbol == sym]:
+                    self._book_exit(v, px, now_ms, "closed by exchange")
+                t = 0.0
+            dq = t - c
+            if abs(dq) * px < self.min_order and not (t == 0 and c != 0):
+                continue
+            self.broker.trade(sym, dq, px)
+            self.st.sent[sym] = t
+            side = int(np.sign(t))
+            if side != self.st.stop_side.get(sym, 0):
+                self.broker.protect(sym, t, px * (1 - side * self.s.risk.disaster) if side else None)
+                self.st.stop_side[sym] = side
+
+
+# ---------------------------------------------------------------- entry points
+def make_feed(strat: Strategy, fetch, pause: float = 0.0) -> Feed:
+    syms = list(dict.fromkeys(strat.symbols + ["BTCUSDT"]))
+    return Feed(fetch, syms, strat.tfs, pause=pause)
+
+
+def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, symbols: list[str] | None = None,
+           state_dir: Path | None = None) -> RuleBot:
+    if symbols:
+        strat = Strategy(strat.slots, strat.leverage, strat.risk, symbols)
+    feed = make_feed(strat, replay_fetch("spot"))
+    t0 = int(pd.Timestamp(start, tz="UTC").value // 1_000_000)
+    t1 = t0 + int(days * DAY_MS)
+    feed.warmup(t0)
+    broker = PaperNet(cash)
+    bot = RuleBot(strat, broker, feed, None,
+                  (state_dir / "rulebot_replay_trades.csv") if state_dir else None)
+    for now in range(t0 + MIN_MS, t1 + 1, MIN_MS):
+        bot.step(now)
+    return bot
+
+
+def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None:
+    from coinbot.exchange.binance_futures import BinanceFutures
+    strat = load_strategy(strategy_path)
+    if network == "live" and not live_flag:
+        raise SystemExit("network=live trades real money: add --live to confirm")
+    if network == "paper":
+        client = BinanceFutures(mode="testnet")       # market data only
+        broker = PaperNet(cash)
+    else:
+        from coinbot.live.run import secrets
+        sec = secrets()
+        if not sec["BINANCE_API_KEY"]:
+            raise SystemExit("BINANCE_API_KEY / BINANCE_API_SECRET missing (environment or config/secrets.toml)")
+        client = BinanceFutures(sec["BINANCE_API_KEY"], sec["BINANCE_API_SECRET"], mode=network)
+        client.sync_time()
+        broker = BinanceNet(client)
+        perps = client.perpetuals()
+        missing = [s for s in strat.symbols if s not in perps]
+        if missing:
+            log.warning("not tradable as perpetuals, left out: %s", missing)
+            strat = Strategy(strat.slots, strat.leverage, strat.risk, [s for s in strat.symbols if s in perps])
+    feed = make_feed(strat, binance_fetch(client), pause=0.05)
+    now = int(time.time() * 1000) // MIN_MS * MIN_MS
+    feed.warmup(now)
+    bot = RuleBot(strat, broker, feed, DATA / f"rulebot_state_{network}.json", DATA / f"rulebot_trades_{network}.csv")
+    log.info("rule bot on %s: %d rules on %s, %d coins, leverage %.2f", broker.name, len(strat.slots),
+             ", ".join(f"{k}m" for k in strat.tfs), len(strat.symbols), strat.leverage)
+    while True:
+        nxt = (int(time.time() * 1000) // MIN_MS + 1) * MIN_MS
+        time.sleep(max(0.0, (nxt - time.time() * 1000) / 1000 + 3.0))   # let the exchange close the bar
+        try:
+            bot.step(nxt)
+        except Exception:
+            log.exception("step failed; retrying next minute")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--network", choices=["paper", "testnet", "live"], default="paper")
+    r.add_argument("--live", action="store_true")
+    r.add_argument("--cash", type=float, default=10_000.0, help="paper starting cash")
+    r.add_argument("--strategy", default=str(STRATEGY))
+    p = sub.add_parser("replay")
+    p.add_argument("--start", required=True)
+    p.add_argument("--days", type=float, default=1.0)
+    p.add_argument("--cash", type=float, default=10_000.0)
+    p.add_argument("--symbols", nargs="*")
+    p.add_argument("--strategy", default=str(STRATEGY))
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.cmd == "run":
+        run(args.network, args.live, args.cash, Path(args.strategy))
+    else:
+        bot = replay(load_strategy(Path(args.strategy)), args.start, args.days, args.cash, args.symbols, DATA)
+        eq = bot.broker.equity()
+        log.info("replay done: equity %.2f (start %.2f), closed virtual trades %d, open %d", eq, args.cash,
+                 len(bot.closed), len(bot.st.vpos))
+
+
+if __name__ == "__main__":
+    main()

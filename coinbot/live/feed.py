@@ -1,0 +1,163 @@
+"""Closed k-minute bars for the rule bot, built the same way as in research.
+
+A k-minute bar covers [g*k, (g+1)*k) minutes since 1970-01-01 UTC (see research/bars.py). The feed
+downloads the coarsest Binance interval that tiles k exactly (1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h, 6h,
+8h, 12h or 1d; Binance aligns these to 00:00 UTC, which is on the epoch grid) and resamples. 1m
+bars of every symbol are always kept: the bot checks stops on them every minute.
+
+Signals use Binance SPOT prices, like the research data; orders go to USDⓈ-M futures.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+
+from coinbot.research import bars as B
+
+log = logging.getLogger("feed")
+MIN_MS = B.MIN_MS
+BASES = (1440, 720, 480, 360, 240, 120, 60, 30, 15, 5, 3, 1)
+INTERVAL = {1: "1m", 3: "3m", 5: "5m", 15: "15m", 30: "30m", 60: "1h", 120: "2h", 240: "4h", 360: "6h",
+            480: "8h", 720: "12h", 1440: "1d"}
+COLS = ("ts", "open", "high", "low", "close", "volume", "quote_volume", "taker_buy_quote", "trades")
+
+# fetch(symbol, interval, start_ms, end_ms, limit) -> DataFrame with COLS, oldest first
+Fetch = Callable[[str, str, int | None, int | None, int], pd.DataFrame]
+
+
+def base_for(k: int) -> int:
+    return next(b for b in BASES if k % b == 0)
+
+
+def binance_fetch(client) -> Fetch:
+    """Spot klines through coinbot.exchange.binance_futures.BinanceFutures (no key needed)."""
+    def fetch(symbol, interval, start_ms, end_ms, limit):
+        path = "/api/v3/klines"
+        rows = client._request("GET", path, {"symbol": symbol, "interval": interval, "limit": limit,
+                                             "startTime": start_ms, "endTime": end_ms},
+                               base="https://api.binance.com")
+        if not rows:
+            return pd.DataFrame(columns=COLS)
+        a = np.array(rows, dtype=object)
+        return pd.DataFrame({"ts": a[:, 0].astype(np.int64), "open": a[:, 1].astype(float),
+                             "high": a[:, 2].astype(float), "low": a[:, 3].astype(float),
+                             "close": a[:, 4].astype(float), "volume": a[:, 5].astype(float),
+                             "quote_volume": a[:, 7].astype(float), "trades": a[:, 8].astype(np.int64),
+                             "taker_buy_quote": a[:, 10].astype(float)})
+    return fetch
+
+
+def replay_fetch(market: str = "spot") -> Fetch:
+    """Serve history from the local 1m archive (for replays and tests)."""
+    cache: dict = {}
+
+    def fetch(symbol, interval, start_ms, end_ms, limit):
+        b = next(k for k, v in INTERVAL.items() if v == interval)
+        key = (symbol, b)
+        if key not in cache:
+            m1 = B.load_1m(symbol, market)
+            if b == 1:
+                df = m1
+            else:
+                r = B.resample_minutes(m1, b)
+                df = r.reset_index(drop=True)
+                df.insert(0, "ts", r.index.as_unit("ns").asi8 // 1_000_000)
+            cache[key] = df[list(COLS)].reset_index(drop=True)
+        df = cache[key]
+        ts = df["ts"].to_numpy()
+        lo = 0 if start_ms is None else int(np.searchsorted(ts, start_ms, "left"))
+        hi = len(ts) if end_ms is None else int(np.searchsorted(ts, end_ms, "right"))
+        if start_ms is None:
+            lo = max(0, hi - limit)
+        return df.iloc[lo:min(hi, lo + limit)].reset_index(drop=True)
+    return fetch
+
+
+class Feed:
+    def __init__(self, fetch: Fetch, symbols: list[str], tfs: list[int], history: int = 1500,
+                 pause: float = 0.0):
+        self.fetch = fetch
+        self.symbols = list(symbols)
+        self.tfs = sorted(set(tfs))
+        self.history = history
+        self.pause = pause                       # seconds between requests (rate limit)
+        self.bases = sorted({base_for(k) for k in self.tfs} | {1})
+        self.need = {b: max([history * k // b for k in self.tfs if base_for(k) == b] + [10]) for b in self.bases}
+        self.store: dict[tuple[str, int], pd.DataFrame] = {}
+
+    def _get(self, symbol: str, b: int, start_ms: int | None, end_ms: int, limit: int = 1000) -> pd.DataFrame:
+        if self.pause:
+            time.sleep(self.pause)
+        return self.fetch(symbol, INTERVAL[b], start_ms, end_ms, limit)
+
+    def warmup(self, now_ms: int) -> None:
+        """Download history for every symbol and base interval (closed bars before now)."""
+        for b in self.bases:
+            for s in self.symbols:
+                n = self.need[b]
+                start = (now_ms // (b * MIN_MS)) * b * MIN_MS - n * b * MIN_MS
+                parts, cur = [], start
+                while True:
+                    df = self._get(s, b, cur, now_ms - 1)
+                    if len(df) == 0:
+                        break
+                    parts.append(df)
+                    cur = int(df["ts"].iloc[-1]) + b * MIN_MS
+                    if len(df) < 1000 or cur >= now_ms:
+                        break
+                df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=COLS)
+                self.store[(s, b)] = self._closed(df, b, now_ms)
+            log.info("warm-up %s bars: %d symbols", INTERVAL[b], len(self.symbols))
+
+    @staticmethod
+    def _closed(df: pd.DataFrame, b: int, now_ms: int) -> pd.DataFrame:
+        if len(df) == 0:
+            return df
+        df = df.drop_duplicates("ts", keep="last").sort_values("ts")
+        return df[df["ts"] + b * MIN_MS <= now_ms].reset_index(drop=True)
+
+    def update(self, now_ms: int) -> None:
+        """Append base bars that closed since the last call."""
+        for b in self.bases:
+            if now_ms % (b * MIN_MS) != 0 and b != 1:
+                continue
+            for s in self.symbols:
+                old = self.store.get((s, b))
+                last = int(old["ts"].iloc[-1]) if old is not None and len(old) else None
+                start = last + b * MIN_MS if last is not None else now_ms - self.need[b] * b * MIN_MS
+                if start + b * MIN_MS > now_ms:
+                    continue
+                new = self._get(s, b, start, now_ms - 1)
+                new = self._closed(new, b, now_ms)
+                if len(new) == 0:
+                    continue
+                df = new if old is None or len(old) == 0 else pd.concat([old, new], ignore_index=True)
+                keep = self.need[b] + 50
+                self.store[(s, b)] = df.iloc[-keep:].reset_index(drop=True)
+
+    def bars(self, symbol: str, k: int) -> pd.DataFrame:
+        """Closed k-minute bars (index = bar open time, UTC), same columns as research."""
+        b = base_for(k)
+        df = self.store.get((symbol, b))
+        if df is None or len(df) == 0:
+            return pd.DataFrame(columns=list(COLS[1:]))
+        if k == b:
+            out = df.set_index(pd.to_datetime(df["ts"], unit="ms", utc=True)).drop(columns="ts")
+            out.index.name = "time"
+            return out.astype(float)
+        out = B.resample_minutes(df, k, base=b)
+        # the window may start inside a k-bar: drop that partial first bar
+        if len(out) and int(df["ts"].iloc[0]) > out.index[0].value // 1_000_000:
+            out = out.iloc[1:]
+        return out
+
+    def last_minute(self, symbol: str) -> tuple[int, float, float, float, float] | None:
+        df = self.store.get((symbol, 1))
+        if df is None or len(df) == 0:
+            return None
+        r = df.iloc[-1]
+        return int(r["ts"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"])

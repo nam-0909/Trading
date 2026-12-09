@@ -62,7 +62,7 @@ def net_returns(rule: Rule, t, step, ei, xi, dr, gr, rs, c: Costs = COSTS) -> np
     return gr - entry_cost - exit_cost - funding
 
 
-def run_rule(rule: Rule, x: Ctx, cond, k: int, direction: int):
+def run_rule(rule: Rule, x: Ctx, cond, k: int, direction: int, costs: Costs = COSTS):
     """Trades of one rule, one direction, on one coin: (entry_idx, exit_idx, dir, net, reason)."""
     s = signals(rule, x, cond)
     if rule.mode == "limit":
@@ -76,7 +76,7 @@ def run_rule(rule: Rule, x: Ctx, cond, k: int, direction: int):
         se = np.asarray(s["se"], bool) if direction < 0 else z
         ei, xi, dr, gr, rs = simulate(x.t, x.o, x.h, x.l, x.c, x.natr(), le, se, np.asarray(s["lx"], bool),
                                       np.asarray(s["sx"], bool), float(s["sl"]), float(s["tp"]), int(s["hold"]), gap_ms(k))
-    return ei, xi, dr, net_returns(rule, x.t, x.step, ei, xi, dr, gr, rs), rs
+    return ei, xi, dr, net_returns(rule, x.t, x.step, ei, xi, dr, gr, rs, costs), rs
 
 
 _BTC: dict = {}

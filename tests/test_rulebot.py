@@ -1,0 +1,169 @@
+"""Rule bot: unit tests on synthetic prices, and a parity check against the research simulator
+on real history (skipped when the local 1m archive is missing)."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from coinbot.config import RAW
+from coinbot.live import rulebot as RB
+from coinbot.live.feed import Feed, base_for
+from coinbot.research import bars as B
+from coinbot.research.rules import Rule, TEMPLATES, conditions, signals
+from coinbot.research.sim import simulate
+
+MIN = 60_000
+
+
+def synthetic_fetch(n_min: int = 20_000, seed: int = 0, symbols=("BTCUSDT", "ETHUSDT")):
+    rng = np.random.default_rng(seed)
+    t0 = 1_700_000_000_000 // MIN * MIN
+    data = {}
+    for s in symbols:
+        c = 100 * np.exp(np.cumsum(rng.normal(0, 0.002, n_min)))
+        o = np.r_[c[0], c[:-1]]
+        h = np.maximum(o, c) * (1 + rng.random(n_min) * 0.001)
+        low = np.minimum(o, c) * (1 - rng.random(n_min) * 0.001)
+        v = rng.random(n_min) * 10
+        data[s] = pd.DataFrame({"ts": t0 + np.arange(n_min, dtype=np.int64) * MIN, "open": o, "high": h, "low": low,
+                                "close": c, "volume": v, "quote_volume": v * c, "taker_buy_quote": v * c / 2,
+                                "trades": np.ones(n_min, np.int64)})
+    interval_min = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240}
+
+    def fetch(symbol, interval, start_ms, end_ms, limit):
+        b = interval_min[interval]
+        df = data[symbol]
+        if b != 1:
+            r = B.resample_minutes(df, b)
+            df = r.reset_index(drop=True)
+            df.insert(0, "ts", r.index.as_unit("ns").asi8 // 1_000_000)
+        ts = df["ts"].to_numpy()
+        lo = 0 if start_ms is None else int(np.searchsorted(ts, start_ms))
+        hi = len(ts) if end_ms is None else int(np.searchsorted(ts, end_ms, "right"))
+        return df.iloc[lo:min(hi, lo + limit)].reset_index(drop=True)
+    return fetch, t0, data
+
+
+def test_base_for():
+    assert base_for(1) == 1 and base_for(7) == 1 and base_for(45) == 15 and base_for(90) == 30
+    assert base_for(60) == 60 and base_for(2880) == 1440 and base_for(10080) == 1440
+
+
+def test_feed_bars_match_research_resampling():
+    fetch, t0, data = synthetic_fetch()
+    now = t0 + 15_000 * MIN
+    feed = Feed(fetch, ["ETHUSDT"], [7, 15, 45], history=200)
+    feed.warmup(now)
+    for k in (7, 15, 45):
+        got = feed.bars("ETHUSDT", k)
+        ref = B.resample_minutes(data["ETHUSDT"][data["ETHUSDT"].ts < now], k)
+        ref = ref.loc[got.index]
+        assert got.index[-1].value // 10**6 + k * MIN <= now              # only closed bars
+        np.testing.assert_allclose(got[["open", "high", "low", "close", "volume"]].to_numpy(),
+                                   ref[["open", "high", "low", "close", "volume"]].to_numpy(), rtol=1e-12)
+    # incremental updates give the same bars as a fresh warm-up
+    for m in range(1, 50):
+        feed.update(now + m * MIN)
+    fresh = Feed(fetch, ["ETHUSDT"], [7, 15, 45], history=200)
+    fresh.warmup(now + 49 * MIN)
+    for k in (7, 15, 45):
+        a, b = feed.bars("ETHUSDT", k), fresh.bars("ETHUSDT", k)
+        common = a.index.intersection(b.index)
+        assert len(common) > 100
+        np.testing.assert_allclose(a.loc[common, "close"], b.loc[common, "close"])
+
+
+def strategy(slots, symbols, lev=1.0, risk=None):
+    return RB.Strategy([RB.Slot(i, tf, rule, side, share) for i, (tf, rule, side, share) in enumerate(slots)],
+                       lev, risk or RB.Risk(daily_cap=1e9, dd=1e9), symbols)
+
+
+def test_paper_net_accounting():
+    b = RB.PaperNet(1000.0, fee=0.0, slip=0.0)
+    b.mark("X", 100, 100, 100, 100)
+    b.trade("X", 2.0, 100.0)
+    b.mark("X", 100, 110, 100, 110)
+    assert b.equity() == pytest.approx(1020.0)
+    b.trade("X", -3.0, 110.0)                    # flip to short 1
+    b.mark("X", 110, 110, 100, 100)
+    assert b.net()["X"] == pytest.approx(-1.0)
+    assert b.equity() == pytest.approx(1030.0)
+    b.protect("X", -1.0, 105.0)
+    b.mark("X", 100, 106, 99, 104)               # disaster stop for the short hits
+    assert b.net() == {}
+    assert b.equity() == pytest.approx(1025.0)
+
+
+def test_bot_daily_cap_blocks_new_entries():
+    fetch, t0, _ = synthetic_fetch(n_min=30_000, seed=3)
+    rule = Rule("tsmom", "", {"n": 12})
+    strat = strategy([(15, rule, "both", 1.0)], ["ETHUSDT"], lev=1.0, risk=RB.Risk(daily_cap=1e-9, dd=1e9))
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + 20_000 * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0), feed)
+    for m in range(1, 3000):
+        bot.step(start + m * MIN)
+    # with a ~zero cap, after the first losing exit of a day nothing new opens that day
+    rows = pd.DataFrame(bot.closed)
+    assert len(rows) > 0
+    rows["day"] = pd.to_datetime(rows["time"]).dt.floor("D")
+    rows["open_day"] = pd.to_datetime(rows["opened"]).dt.floor("D")
+    for day, g in rows.groupby("day"):
+        lost = g[g.pnl < 0]
+        if len(lost) == 0:
+            continue
+        first_loss = pd.to_datetime(lost["time"]).min()
+        later = rows[(pd.to_datetime(rows["opened"]) > first_loss) & (rows["open_day"] == day)]
+        assert len(later) == 0
+
+
+def research_trades(rule: Rule, sym: str, k: int, side: int, t0: int, t1: int):
+    """Research simulator on full history, with entries allowed only after t0 (both start flat)."""
+    from coinbot.research import scan as S
+    x = S.coin_ctx(sym, k)
+    cond = conditions(x)
+    s = signals(rule, x, cond)
+    close_ms = x.t + x.step
+    allow = (close_ms > t0) & (close_ms <= t1)
+    z = np.zeros(x.n, bool)
+    le = np.asarray(s["le"], bool) & allow if side > 0 else z
+    se = np.asarray(s["se"], bool) & allow if side < 0 else z
+    ei, xi, dr, gr, rs = simulate(x.t, x.o, x.h, x.l, x.c, x.natr(), le, se, np.asarray(s["lx"], bool),
+                                  np.asarray(s["sx"], bool), float(s["sl"]), float(s["tp"]), int(s["hold"]),
+                                  S.gap_ms(k))
+    keep = close_ms[xi] <= t1
+    return pd.DataFrame({"opened": close_ms[ei][keep], "exit_bar_close": close_ms[xi][keep], "dir": dr[keep],
+                         "entry": x.c[ei][keep], "ret": gr[keep], "reason": rs[keep]})
+
+
+@pytest.mark.skipif(not (RAW / "spot" / "1m" / "ETHUSDT.parquet").exists(), reason="no local 1m archive")
+def test_replay_matches_research_simulator():
+    slots = [(15, Rule("bb_rev", "", TEMPLATES["bb_rev"][2][0]), "both", 0.5),
+             (60, Rule("ema_x", "", {"f": 5, "s": 20, "sl": 3}), "both", 0.5)]
+    syms = ["ETHUSDT", "SOLUSDT"]
+    strat = strategy(slots, syms)
+    start, days = "2026-11-25", 3
+    bot = RB.replay(strat, start, days, symbols=syms)
+    t0 = int(pd.Timestamp(start, tz="UTC").value // 10**6)
+    t1 = t0 + days * 86_400_000
+    got = pd.DataFrame(bot.closed)
+    matched = total = 0
+    for i, (k, rule, side, _) in enumerate(slots):
+        for sym in syms:
+            for d in (1, -1):
+                ref = research_trades(rule, sym, k, d, t0, t1)
+                mine = got[(got.rule == rule.key()) & (got.symbol == sym) & (got.dir == d)]
+                for r in ref.itertuples():
+                    total += 1
+                    m = mine[mine.opened_ms == r.opened]
+                    if len(m) != 1:
+                        continue
+                    m = m.iloc[0]
+                    in_bar = r.exit_bar_close - k * MIN < m.exit_ms <= r.exit_bar_close
+                    if in_bar and abs(m.entry / r.entry - 1) < 1e-9:
+                        matched += 1
+    print(f"parity: {matched}/{total} research trades reproduced by the bot")
+    assert total >= 10
+    assert matched / total >= 0.95, f"{matched}/{total} research trades reproduced by the bot"
