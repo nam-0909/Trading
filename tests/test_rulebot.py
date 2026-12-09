@@ -211,3 +211,25 @@ def test_kill_switch_closes_everything_on_a_crash():
     for m in range(1, int((end_of_day - kill_ms) // MIN)):
         bot.step(kill_ms + m * MIN)
     assert bot.st.vpos == {}
+
+
+def test_stops_missed_during_downtime_are_caught_up():
+    fetch, t0, data = synthetic_fetch(n_min=30_000, seed=7)
+    rule = Rule("pair", "", {"a": "RSI14<30", "b": "ADX>30", "hold": 0})
+    strat = strategy([(15, rule, "long", 1.0)], ["ETHUSDT"])
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + 20_000 * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0), feed)
+    bot.step(start + MIN)
+    eth = data["ETHUSDT"].set_index("ts")
+    later = eth.loc[start + MIN: start + 40 * MIN]
+    stop = float(later["low"].min()) * 1.0005            # a stop that the next 40 minutes do reach
+    hit = int(later.index[(later["low"] <= stop).to_numpy().argmax()])
+    px = bot.px["ETHUSDT"]
+    v = RB.VPos(0, "ETHUSDT", 1, 1.0, px, stop, 0.0, 0, 0, start + MIN)
+    bot.st.vpos[v.key] = v
+    bot.step(start + 41 * MIN)                            # the bot was down for 40 minutes
+    assert bot.st.vpos == {}
+    row = bot.closed[-1]
+    assert row["why"] == "stop" and row["exit_ms"] == hit + MIN
