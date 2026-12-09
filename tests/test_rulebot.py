@@ -593,3 +593,21 @@ def test_coinone_fetch_pages_and_caches():
     assert fake.calls == n + 1 and list(new.ts) == [t0 + k * 60_000 for k in (2001, 2002, 2003)]
     with pytest.raises(ValueError):
         f("BTCUSDT", "8h", None, t0, 10)
+
+
+def test_coinone_fetch_fills_gaps_like_1m_bars():
+    from coinbot.live.feed import CoinoneFetch
+    t0 = 1_700_000_100_000 // 300_000 * 300_000
+    fake = _FakeChart(t0, t0 + 100 * 300_000, step=300_000)
+    real_chart = fake.chart
+
+    def gappy(target, interval, size=500, timestamp=None):        # Coinone leaves out bars without trades
+        df = real_chart(target, interval, size, timestamp)
+        ms = df.index.as_unit("ns").asi8 // 1_000_000
+        return df[~((ms >= t0 + 40 * 300_000) & (ms < t0 + 45 * 300_000))]
+    fake.chart = gappy
+    df = CoinoneFetch(fake, pause=0.0)("BTCUSDT", "5m", t0, t0 + 100 * 300_000, 1000)
+    assert len(df) == 101 and (np.diff(df.ts) == 300_000).all()
+    gap = df[(df.ts >= t0 + 40 * 300_000) & (df.ts < t0 + 45 * 300_000)]
+    before = df[df.ts == t0 + 39 * 300_000].close.iloc[0]
+    assert (gap[["open", "high", "low", "close"]] == before).all().all() and (gap.volume == 0).all()

@@ -47,7 +47,7 @@ import numpy as np
 import pandas as pd
 
 from coinbot.config import DATA, ROOT, STATE
-from coinbot.live.feed import Feed, binance_fetch, download_recent_1m, replay_fetch
+from coinbot.live.feed import INTERVAL, Feed, binance_fetch, download_recent_1m, replay_fetch
 from coinbot.live.universe import BinanceUniverse, FrameUniverse
 from coinbot.research import filters as FL
 from coinbot.research.ind import Ctx
@@ -704,7 +704,7 @@ def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, sym
 
 
 def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchange: str = "binance",
-        data: str | None = None) -> None:
+        data: str | None = None, paper_start: str | None = None) -> None:
     from coinbot.exchange.binance_futures import BinanceFutures
     strat = load_strategy(strategy_path)
     if network == "live" and not live_flag:
@@ -731,7 +731,9 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
             if not sec["COINONE_ACCESS_TOKEN"]:
                 raise SystemExit("COINONE_ACCESS_TOKEN / COINONE_SECRET_KEY missing (environment or config/secrets.toml)")
             broker = CoinoneNet(Coinone(sec["COINONE_ACCESS_TOKEN"], sec["COINONE_SECRET_KEY"]))
-        run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0, fetch=fetch)
+        start_ms = int(pd.Timestamp(paper_start).tz_convert("UTC").value // 1_000_000) if paper_start else None
+        run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0, fetch=fetch,
+                 paper_start_ms=start_ms if network == "paper" else None)
         return
     if network == "paper":
         client = BinanceFutures(mode="testnet")       # market data only
@@ -755,7 +757,11 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
 
 
 def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, fee: float = 0.0005,
-             fetch=None) -> None:
+             fetch=None, paper_start_ms: int | None = None) -> None:
+    """Paper accounts only: minutes the bot missed (it was off, or the account started at
+    paper_start_ms in the past) are first replayed minute by minute on the recorded prices, through
+    the same code and only with bars closed at each minute, so the paper record has no holes.
+    Real-money accounts never replay: after downtime they only catch up stops on 1m bars."""
     universe = None
     if strat.universe:
         u = strat.universe
@@ -764,10 +770,25 @@ def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, 
     fetch = fetch or binance_fetch(client)
     feed = make_feed(strat, fetch, pause=0.05)
     now = int(time.time() * 1000) // MIN_MS * MIN_MS
-    feed.warmup(now)
     STATE.mkdir(parents=True, exist_ok=True)
-    bot = RuleBot(strat, broker, feed, STATE / f"rulebot_state_{tag}.json", STATE / f"rulebot_trades_{tag}.csv",
+    sp = STATE / f"rulebot_state_{tag}.json"
+    t_from = None
+    if isinstance(broker, PaperNet):
+        last = json.loads(sp.read_text()).get("last_ms", 0) if sp.exists() else 0
+        t_from = last if last else paper_start_ms
+        if t_from is not None and now - t_from < 2 * MIN_MS:
+            t_from = None
+    feed.warmup(t_from or now)
+    if t_from:
+        for b in feed.bases:                           # fetch the gap once; the replay then reads the cache
+            for s_ in feed.symbols:
+                fetch(s_, INTERVAL[b], t_from - feed.need[b] * b * MIN_MS, now - 1, 10 ** 9)
+    bot = RuleBot(strat, broker, feed, sp, STATE / f"rulebot_trades_{tag}.csv",
                   fee=fee, min_order=min_order, control_dir=STATE, universe=universe, daily=daily_btc_from(fetch))
+    if t_from:
+        log.info("paper: replaying %d missed minutes on recorded prices", (now - t_from) // MIN_MS)
+        for t in range(t_from + MIN_MS, now + 1, MIN_MS):
+            bot.step(t)
     log.info("rule bot on %s: %d rules on %s, %s, leverage %.2f", broker.name, len(strat.slots),
              ", ".join(f"{k}m" for k in strat.tfs),
              f"top {strat.universe.get('top_n')} coins by 30-day traded value, picked daily" if strat.universe
@@ -790,6 +811,9 @@ def main() -> None:
     r.add_argument("--network", choices=["paper", "testnet", "live"], default="paper")
     r.add_argument("--exchange", choices=["binance", "coinone"], default="binance",
                    help="coinone: KRW spot, long-only (use config/rules_strategy_coinone.json)")
+    r.add_argument("--paper-start", default=None,
+                   help="paper account start time (e.g. 2026-12-09T11:12Z): with no saved state, the minutes "
+                        "since then are replayed first on recorded Coinone prices")
     r.add_argument("--data", choices=["binance", "coinone"], default=None,
                    help="price source for signals (default: coinone with --exchange coinone, else binance); "
                         "with coinone prices are KRW, so --cash is KRW")
@@ -805,7 +829,7 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.cmd == "run":
-        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange, args.data)
+        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange, args.data, args.paper_start)
     else:
         bot = replay(load_strategy(Path(args.strategy)), args.start, args.days, args.cash, args.symbols, DATA)
         eq = bot.broker.equity()
