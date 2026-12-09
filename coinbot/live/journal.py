@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -154,6 +155,10 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{day}.md").write_text(md)
     (OUT / "README.md").write_text(update_index(a.tag))
+    for kind in ("trades", "days"):              # raw record kept in git, not only in the bot's state folder
+        src = STATE / f"rulebot_{kind}_{a.tag}.csv"
+        if src.exists():
+            shutil.copyfile(src, OUT / f"{kind}.csv")
     print(md)
     print(f"[saved] reports/paper/{day}.md")
 
