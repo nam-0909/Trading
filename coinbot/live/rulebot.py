@@ -255,6 +255,71 @@ class BinanceNet:
         pass
 
 
+class CoinoneNet:
+    """Coinone KRW spot, one coin (BTC): long or flat, never short, never borrowed; the account is the truth.
+
+    Signals, sizes and equity stay in BTCUSDT terms like the research: equity is the account's KRW value
+    converted at the ratio of the two BTC prices (Coinone KRW / Binance USDT), quantities are BTC.
+    Spot has no liquidation and the strategy stays at or below 1x, so there is no exchange-side stop:
+    if the bot is down, the position simply stays open. Use an account that holds nothing else."""
+
+    MIN_KRW = 5000.0                       # Coinone KRW market minimum order amount
+
+    def __init__(self, client, symbol: str = "BTCUSDT", target: str = "BTC", pause: float = 0.5):
+        self.c, self.symbol, self.target, self.pause = client, symbol, target, pause
+        self.name = "coinone"
+        self.px_usdt: float | None = None
+
+    def mark(self, symbol, o, h, low, c) -> None:
+        if symbol == self.symbol:
+            self.px_usdt = c
+
+    def _ratio(self) -> float:
+        if not self.px_usdt:
+            raise RuntimeError("no BTCUSDT price yet")
+        return self.px_usdt / self.c.ticker(self.target)["last"]       # USDT per KRW
+
+    def equity(self) -> float:
+        b = self.c.balances()
+        last = self.c.ticker(self.target)["last"]
+        return (b.get("KRW", 0.0) + b.get(self.target, 0.0) * last) * self._ratio()
+
+    def net(self) -> dict[str, float]:
+        q = self.c.balances().get(self.target, 0.0)
+        last = self.c.ticker(self.target)["last"]
+        return {self.symbol: q} if q * last >= self.MIN_KRW else {}       # dust cannot be sold
+
+    def trade(self, symbol: str, dq: float, px: float) -> float:
+        """Returns the BTC actually bought (+) or sold (-); 0 when below the minimum or nothing to sell."""
+        if symbol != self.symbol:
+            log.error("coinone: %s is not traded here", symbol)
+            return 0.0
+        b, t = self.c.balances(), self.c.ticker(self.target)
+        have = b.get(self.target, 0.0)
+        if dq > 0:
+            krw = min(dq * t["ask"], b.get("KRW", 0.0) * 0.998)
+            if krw < self.MIN_KRW:
+                log.info("coinone: buy %.0f KRW below the minimum or no cash, skipped", krw)
+                return 0.0
+            self.c.market_buy(self.target, krw)
+        else:
+            q = np.floor(min(-dq, have) * 1e8) / 1e8                     # never sell more than held: no shorts
+            if q * t["bid"] < self.MIN_KRW:
+                return 0.0
+            self.c.market_sell(self.target, q)
+        time.sleep(self.pause)
+        return self.c.balances().get(self.target, 0.0) - have
+
+    def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
+        pass
+
+    def book(self) -> dict:
+        return {}
+
+    def restore(self, b: dict) -> None:
+        pass
+
+
 # ---------------------------------------------------------------- the bot
 @dataclass
 class VPos:
@@ -634,11 +699,30 @@ def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, sym
     return bot
 
 
-def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None:
+def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchange: str = "binance") -> None:
     from coinbot.exchange.binance_futures import BinanceFutures
     strat = load_strategy(strategy_path)
     if network == "live" and not live_flag:
         raise SystemExit("network=live trades real money: add --live to confirm")
+    if exchange == "coinone":
+        if "longonly" not in strat.filters:
+            raise SystemExit("Coinone is spot only (no shorts): use a strategy with the longonly filter, "
+                             "e.g. --strategy config/rules_strategy_coinone.json")
+        if network == "testnet":
+            raise SystemExit("Coinone has no testnet: use --network paper, or --network live --live")
+        min_order = CoinoneNet.MIN_KRW / 1300.0                         # about 5,000 KRW in USDT
+        client = BinanceFutures(mode="live")                            # Binance spot prices only, no key
+        if network == "paper":
+            broker = PaperNet(cash, fee=0.0)
+        else:
+            from coinbot.exchange.coinone import Coinone
+            from coinbot.live.run import secrets
+            sec = secrets()
+            if not sec["COINONE_ACCESS_TOKEN"]:
+                raise SystemExit("COINONE_ACCESS_TOKEN / COINONE_SECRET_KEY missing (environment or config/secrets.toml)")
+            broker = CoinoneNet(Coinone(sec["COINONE_ACCESS_TOKEN"], sec["COINONE_SECRET_KEY"]))
+        run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0)
+        return
     if network == "paper":
         client = BinanceFutures(mode="testnet")       # market data only
         broker = PaperNet(cash)
@@ -657,6 +741,10 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None
             log.warning("not tradable as perpetuals, left out: %s", missing)
             strat = Strategy(strat.slots, strat.leverage, strat.risk, [s for s in strat.symbols if s in perps],
                              None, strat.filters, strat.vol_size)
+    run_loop(strat, client, broker, network)
+
+
+def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, fee: float = 0.0005) -> None:
     universe = None
     if strat.universe:
         u = strat.universe
@@ -667,8 +755,8 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None
     now = int(time.time() * 1000) // MIN_MS * MIN_MS
     feed.warmup(now)
     STATE.mkdir(parents=True, exist_ok=True)
-    bot = RuleBot(strat, broker, feed, STATE / f"rulebot_state_{network}.json", STATE / f"rulebot_trades_{network}.csv",
-                  control_dir=STATE, universe=universe, daily=daily_btc_from(fetch))
+    bot = RuleBot(strat, broker, feed, STATE / f"rulebot_state_{tag}.json", STATE / f"rulebot_trades_{tag}.csv",
+                  fee=fee, min_order=min_order, control_dir=STATE, universe=universe, daily=daily_btc_from(fetch))
     log.info("rule bot on %s: %d rules on %s, %s, leverage %.2f", broker.name, len(strat.slots),
              ", ".join(f"{k}m" for k in strat.tfs),
              f"top {strat.universe.get('top_n')} coins by 30-day traded value, picked daily" if strat.universe
@@ -689,6 +777,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--network", choices=["paper", "testnet", "live"], default="paper")
+    r.add_argument("--exchange", choices=["binance", "coinone"], default="binance",
+                   help="coinone: KRW spot, long-only (use config/rules_strategy_coinone.json)")
     r.add_argument("--live", action="store_true")
     r.add_argument("--cash", type=float, default=10_000.0, help="paper starting cash")
     r.add_argument("--strategy", default=str(STRATEGY))
@@ -701,7 +791,7 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.cmd == "run":
-        run(args.network, args.live, args.cash, Path(args.strategy))
+        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange)
     else:
         bot = replay(load_strategy(Path(args.strategy)), args.start, args.days, args.cash, args.symbols, DATA)
         eq = bot.broker.equity()

@@ -484,3 +484,56 @@ def test_daily_universe_limits_entries_and_keeps_open_positions():
     carried = closed[closed.apply(lambda r: f"0|{r.symbol}|{r.dir}" in held_over and
                                   r.symbol not in members(r.exit_ms // day * day), axis=1)]
     assert len(carried) > 0                              # ... and the bot still closed it by its own rules
+
+
+class _FakeCoinone:
+    """KRW spot account: market buys spend KRW at the ask, market sells need the coin."""
+
+    def __init__(self, krw: float, btc: float = 0.0, last: float = 100_000_000.0):
+        self.bal = {"KRW": krw, "BTC": btc}
+        self.last = last
+        self.orders = []
+
+    def ticker(self, target):
+        return {"last": self.last, "bid": self.last - 10_000, "ask": self.last + 10_000}
+
+    def balances(self):
+        return dict(self.bal)
+
+    def market_buy(self, target, krw_amount):
+        assert krw_amount <= self.bal["KRW"] + 1e-6
+        self.orders.append(("BUY", krw_amount))
+        self.bal["KRW"] -= krw_amount
+        self.bal["BTC"] += krw_amount / (self.last + 10_000)
+
+    def market_sell(self, target, qty):
+        assert qty <= self.bal["BTC"] + 1e-12, "sold more than held (a short)"
+        self.orders.append(("SELL", qty))
+        self.bal["BTC"] -= qty
+        self.bal["KRW"] += qty * (self.last - 10_000)
+
+
+def test_coinone_spot_broker_is_long_only_and_respects_minimum():
+    from coinbot.live.rulebot import CoinoneNet
+    ex = _FakeCoinone(krw=1_000_000.0)
+    br = CoinoneNet(ex, pause=0.0)
+    br.mark("BTCUSDT", 70_000, 70_000, 70_000, 70_000)         # 1 USDT = 1,428.6 KRW here
+    assert abs(br.equity() - 1_000_000 * 70_000 / 100_000_000) < 1e-6
+    assert br.trade("BTCUSDT", 0.00002, 70_000) == 0.0          # 2,000 KRW: below the 5,000 KRW minimum
+    got = br.trade("BTCUSDT", 0.003, 70_000)                      # about 300,000 KRW
+    assert got > 0 and abs(got - ex.bal["BTC"]) < 1e-12
+    assert br.net() == {"BTCUSDT": ex.bal["BTC"]}
+    got2 = br.trade("BTCUSDT", 1.0, 70_000)                       # far more than the cash: capped
+    assert got2 > 0 and ex.bal["KRW"] >= 0
+    held = ex.bal["BTC"]
+    sold = br.trade("BTCUSDT", -5.0, 70_000)                      # asks to go short: only sells what it has
+    assert abs(sold + held) < 1e-8 and ex.bal["BTC"] >= 0
+    assert br.net() == {}
+
+
+def test_coinone_needs_long_only_strategy(tmp_path):
+    from coinbot.live import rulebot as RB
+    with pytest.raises(SystemExit, match="longonly"):
+        RB.run("paper", False, 700.0, RB.STRATEGY, "coinone")
+    s = RB.load_strategy(RB.STRATEGY.parent / "rules_strategy_coinone.json")
+    assert "longonly" in s.filters and all(sl.side in ("long", "both") for sl in s.slots)

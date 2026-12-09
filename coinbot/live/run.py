@@ -76,6 +76,8 @@ def build(cfg: BotConfig, allow_live: bool):
     sec = secrets()
     if cfg.exchange == "binance" and cfg.network == "live" and not allow_live:
         raise SystemExit("network=live sends real-money orders: rerun with --live to confirm.")
+    if cfg.exchange == "coinone" and not allow_live:
+        raise SystemExit("Coinone has no test network: every order is real money. Rerun with --live to confirm.")
     futures = BinanceFutures(sec["BINANCE_API_KEY"], sec["BINANCE_API_SECRET"],
                              mode="live" if cfg.network == "live" else "testnet")
     coinone = Coinone(sec["COINONE_ACCESS_TOKEN"], sec["COINONE_SECRET_KEY"])

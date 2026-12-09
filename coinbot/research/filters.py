@@ -15,6 +15,7 @@ Names (comma-separated on the command line):
                          90th percentile of the previous year, no shorts below the 10th
   cycle                  halving cycle (Rekt Capital, Bob Loukas): no shorts 0-540 days after a halving,
                          no longs 540-900 days after
+  longonly               never open a short (spot accounts such as Coinone KRW)
 Sizing (not a filter): vol_mult() scales each trade by (1-year median ATR%) / (yesterday's ATR%),
 clipped to [0.5, 2] (fixed risk per trade: Peter Brandt, CryptoCred)."""
 from __future__ import annotations
@@ -36,7 +37,7 @@ def days_since_last_halving(day_ms: int) -> float:
     hv = [pd.Timestamp(x, tz="UTC").value // 1_000_000 for x in HALVINGS]
     past = [h for h in hv if h <= day_ms]
     return (day_ms - max(past)) / DAY_MS if past else float("inf")
-NAMES = ("sma50", "sma100", "sma200", "adx20", "adx25", "noweekend", "fng", "funding", "cycle")
+NAMES = ("sma50", "sma100", "sma200", "adx20", "adx25", "noweekend", "fng", "funding", "cycle", "longonly")
 
 
 @lru_cache(maxsize=1)
@@ -118,6 +119,7 @@ def table(daily: pd.DataFrame | None = None, fng: pd.DataFrame | None = None,
     since = np.where(k >= 0, (out.index.to_numpy() - hv[np.clip(k, 0, None)]) / DAY_MS, -1)
     out["long_ok_cycle"] = ~((since >= 540) & (since < 900))
     out["short_ok_cycle"] = ~((since >= 0) & (since < 540))
+    out["long_ok_longonly"], out["short_ok_longonly"] = True, False
     # volatility-scaled size
     med = pd.Series(natr).rolling(365, min_periods=60).median().to_numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
