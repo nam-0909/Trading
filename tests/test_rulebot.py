@@ -223,13 +223,116 @@ def test_portfolio_replay_profit_lock_and_kill_switch():
     net = d * (exitp / entry - 1)
     args = (np.zeros(2, np.int64), np.zeros(2, np.int64), t_in, t_out, d, net, entry, exitp,
             np.array([1.0]), np.ones(nh // 24 + 1), close_h, 0, nh, 1.0, 1e9)
-    mtm, _, taken, killed, _, stop = _replay(*args, 1e9, 1e9, 3, 1e9)        # no kill, no lock
+    one = np.ones(2)
+    mtm, _, taken, killed, _, stop = _replay(*args, 1e9, 1e9, 3, 1e9, one)        # no kill, no lock
     assert taken.all() and not killed.any()
     assert mtm[0] == pytest.approx(0.10, abs=1e-9) and mtm[1] == pytest.approx(-0.10, abs=1e-9)
-    mtm, _, taken, killed, _, stop = _replay(*args, 0.03, 1e9, 3, 0.02)     # kill 3%, lock 2%
+    mtm, _, _, _, notional, _ = _replay(*args, 1e9, 1e9, 3, 1e9, np.array([0.5, 2.0]))   # per-trade size
+    assert notional[0] == pytest.approx(0.5) and mtm[0] == pytest.approx(0.05, abs=1e-9)
+    mtm, _, taken, killed, _, stop = _replay(*args, 0.03, 1e9, 3, 0.02, one)     # kill 3%, lock 2%
     assert killed.all() and list(stop[:2]) == [1, -1]
     assert 0.02 < mtm[0] < 0.03                 # locked at the first hourly mark past +2%
     assert -0.04 < mtm[1] < -0.03               # killed at the first hourly mark past -3%
+
+
+def test_day_filters_use_only_earlier_days():
+    import pandas as pd
+    from coinbot.research import filters as F
+    # 300 days rising, then 300 falling; the SMA200 filter must flip only after the close crosses it
+    n = 600
+    c = np.r_[np.linspace(100, 400, 300), np.linspace(400, 100, 300)]
+    idx = pd.date_range("2021-01-01", periods=n, freq="D", tz="UTC")
+    daily = pd.DataFrame({"open": c, "high": c * 1.01, "low": c * 0.99, "close": c}, index=idx)
+    fng = pd.DataFrame({"ts": idx.as_unit("ns").asi8 // 1_000_000, "fng": np.where(np.arange(n) == 250, 90, 50)})
+    tab = F.table(daily, fng=fng, funding=pd.DataFrame({"ts": [], "funding_rate": []}))
+    day_ms = lambda i: int(idx[i].value // 1_000_000)
+    # day 250 (rising, above SMA200): long allowed, short not
+    t = np.array([day_ms(250) + 3_600_000] * 2)
+    assert list(F.allowed(tab, ["sma200"], t, np.array([1, -1]))) == [True, False]
+    # extreme greed is published for day 250, so it blocks longs on day 251, not on day 250
+    assert F.allowed(tab, ["fng"], t[:1], np.array([1]))[0]
+    t251 = np.array([day_ms(251) + 3_600_000])
+    assert not F.allowed(tab, ["fng"], t251, np.array([1]))[0]
+    # early days without an SMA pass
+    assert F.allowed(tab, ["sma200"], np.array([day_ms(10)]), np.array([-1]))[0]
+    # weekend: 2021-01-02 was a Saturday
+    assert not F.allowed(tab, ["noweekend"], np.array([day_ms(1) + 1]), np.array([1]))[0]
+    with pytest.raises(ValueError):
+        F.allowed(tab, ["nope"], t, np.array([1, 1]))
+
+
+def _daily_source(rng_from=0.01, rng_to=0.03, n=400):
+    """Daily BTC bars before a day, with ranges widening towards the end (yesterday is volatile)."""
+    def get(day_ms):
+        idx = pd.date_range(end=pd.Timestamp(day_ms - RB.DAY_MS, unit="ms", tz="UTC"), periods=n, freq="D")
+        r = np.linspace(rng_from, rng_to, n)
+        c = np.full(n, 100.0)
+        return pd.DataFrame({"open": c, "high": c * (1 + r), "low": c * (1 - r), "close": c}, index=idx)
+    return get
+
+
+def test_bot_day_filters_and_vol_size(monkeypatch):
+    from coinbot.research import filters as F
+    fetch, t0, _ = synthetic_fetch(n_min=30_000, seed=3)
+    monkeypatch.setattr(F, "HALVINGS", ("2023-11-01",))     # days after it: no shorts under "cycle"
+    rule = Rule("tsmom", "", {"n": 12})
+    base = strategy([(15, rule, "both", 1.0)], ["ETHUSDT"])
+    strat = RB.Strategy(base.slots, 1.0, base.risk, ["ETHUSDT"], None, ["cycle"], True)
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + 20_000 * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0), feed, daily=_daily_source())
+    seen, opened = set(), 0
+    for m in range(1, 4000):
+        bot.step(start + m * MIN)
+        g = bot.st.gate
+        assert g["long"] and not g["short"]
+        assert 0.5 <= g["mult"] < 1.0                     # yesterday more volatile than the year's median
+        for k, v in bot.st.vpos.items():
+            if k in seen:
+                continue
+            seen.add(k)
+            opened += 1
+            assert v.d == 1, "a short opened on a day the cycle filter blocks shorts"
+            assert v.qty * v.entry == pytest.approx(bot.st.day_start * g["mult"], rel=1e-9)
+    assert opened >= 1
+    # control: the same bot without filters does open shorts in this window
+    feed_c = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    feed_c.warmup(start)
+    ctrl = RB.RuleBot(base, RB.PaperNet(10_000.0), feed_c)
+    shorts = set()
+    for m in range(1, 4000):
+        ctrl.step(start + m * MIN)
+        shorts |= {k for k, v in ctrl.st.vpos.items() if v.d < 0}
+    assert shorts
+    # the same numbers as the research table
+    day = (start + 3999 * MIN) // RB.DAY_MS
+    tab = F.table(_daily_source()(day * RB.DAY_MS), fng=pd.DataFrame({"ts": [], "fng": []}),
+                  funding=pd.DataFrame({"ts": [], "funding_rate": []}))
+    assert bot.st.gate["mult"] == pytest.approx(F.vol_mult(tab, np.array([day * RB.DAY_MS]))[0])
+    # no daily bars: nothing new opens
+    feed2 = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    feed2.warmup(start)
+    empty = lambda day_ms: pd.DataFrame(columns=["open", "high", "low", "close"])
+    bot2 = RB.RuleBot(strat, RB.PaperNet(10_000.0), feed2, daily=empty)
+    for m in range(1, 1500):
+        bot2.step(start + m * MIN)
+    assert bot2.st.vpos == {} and bot2.closed == []
+
+
+def test_strategy_file_with_filters(tmp_path):
+    import json
+    from coinbot.config import ROOT
+    js = json.loads((ROOT / "config" / "rules_strategy.json").read_text())
+    js["filters"], js["vol_size"] = ["cycle", "sma200"], True
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps(js))
+    st = RB.load_strategy(p)
+    assert st.filters == ["cycle", "sma200"] and st.vol_size
+    js["filters"] = ["fng"]                                  # needs data the bot does not fetch
+    p.write_text(json.dumps(js))
+    with pytest.raises(ValueError):
+        RB.load_strategy(p)
 
 
 def test_kill_switch_closes_everything_on_a_crash():

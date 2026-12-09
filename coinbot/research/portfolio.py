@@ -96,7 +96,7 @@ HOUR_MS = 3_600_000
 
 @nb.njit(cache=True)
 def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, close_h, h0, nh,
-            lev, cap, kill, dd, pause_days, lock):
+            lev, cap, kill, dd, pause_days, lock, mult):
     """Event replay in time order, with every open trade marked to market at each hour's close.
 
     close_h[c, k]: close of coin c in the hour that opens at h0 + k hours (forward-filled); h0 is 00:00 UTC.
@@ -104,6 +104,7 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
     Kill switch: when equity marked at an hour's close is down `kill` for the day, every open trade
     is closed at that close (exit costs as the trade's own) and nothing opens until 00:00.
     Profit lock: the same when it is up `lock` for the day.
+    mult[i]: size multiplier of trade i (1 = the slot's share).
     Returns daily returns marked to market, daily closed-trade returns, taken, killed (cut by either),
     notional, and per day -1 (kill switch fired), +1 (profit lock fired) or 0."""
     n = len(t_in)
@@ -158,7 +159,7 @@ def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, ncoins_day, cl
                 p_in += 1
                 if day <= paused_until or day_killed == day or day_real <= -cap * day_start:
                     continue
-                size = day_start * share[slot[i]] * lev / max(ncoins_day[day], 1.0)
+                size = day_start * share[slot[i]] * lev / max(ncoins_day[day], 1.0) * mult[i]
                 if recovering or eq < peak * (1 - dd):
                     size *= 0.5
                 notional[i] = size
@@ -269,6 +270,12 @@ def main() -> None:
     ap.add_argument("--symbols", default="", help="comma-separated coins to use instead of every available one")
     ap.add_argument("--since", default=None, help="ignore trades opened before this date (legacy data is thin early)")
     ap.add_argument("--until", default=None, help="ignore trades opened after this date")
+    ap.add_argument("--filter", default="",
+                    help="comma-separated day filters from coinbot.research.filters (e.g. sma200,noweekend)")
+    ap.add_argument("--vol-size", action="store_true",
+                    help="scale each trade by 1-year median ATR%% / yesterday's ATR%% (clipped to 0.5-2)")
+    ap.add_argument("--retarget", action="store_true",
+                    help="with --from-strategy: recompute leverage for the saved volatility target")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     sel = json.loads(open(args.selection).read())
@@ -277,8 +284,11 @@ def main() -> None:
     if args.from_strategy:
         saved = json.loads((ROOT / "config" / "rules_strategy.json").read_text())
         risk = Risk(**{k: v for k, v in saved["risk"].items() if k in Risk.__dataclass_fields__})
-        if args.lev is None:
+        if args.lev is None and not args.retarget:
             args.lev = saved["leverage"]
+        if not args.filter and saved.get("filters"):
+            args.filter = ",".join(saved["filters"])
+        args.vol_size = args.vol_size or bool(saved.get("vol_size"))
     if args.no_cap:
         risk = Risk(daily_cap=1e9, kill=1e9, dd=1e9)
     costs = None
@@ -339,6 +349,16 @@ def main() -> None:
         T = T[T[:, 1] >= pd.Timestamp(args.since, tz="UTC").value // 1_000_000]
     if args.until:
         T = T[T[:, 1] < pd.Timestamp(args.until, tz="UTC").value // 1_000_000]
+    ftab = None
+    if args.filter or args.vol_size:
+        from . import filters as F
+        ftab = F.table()
+    if args.filter:
+        names = [x for x in args.filter.split(",") if x]
+        keep = F.allowed(ftab, names, T[:, 1].astype(np.int64), T[:, 3])
+        log.info("filter %s keeps %d of %d trades", names, keep.sum(), len(T))
+        T = T[keep]
+    mult = F.vol_mult(ftab, T[:, 1].astype(np.int64)) if args.vol_size else np.ones(len(T))
     slot, t_in, t_out, net = T[:, 0].astype(np.int64), T[:, 1].astype(np.int64), T[:, 2].astype(np.int64), T[:, 4]
     dr, entry_px, exit_px, coin = T[:, 3], T[:, 5], T[:, 6], T[:, 7].astype(np.int64)
     share = np.array([s["share"] for s in slots])
@@ -370,7 +390,7 @@ def main() -> None:
     def run(lev, rk):
         mtm, closed, taken, killed, _, stop = _replay(slot, coin, t_in, t_out, dr, net, entry_px, exit_px, share,
                                                       ncoins_day, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
-                                                      rk.dd, rk.pause_days, rk.lock)
+                                                      rk.dd, rk.pause_days, rk.lock, mult)
         return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed, pd.Series(stop, index=dates)
 
     def in_sample(series):
@@ -424,6 +444,7 @@ def main() -> None:
     res = {"market": args.market, "slip_mult": args.slip_mult, "fee_taker": args.fee_taker,
            "funding_8h": args.funding_8h, "top_n": args.top_n, "min_adv": args.min_adv,
            "min_age_days": args.min_age_days, "n_symbols": len(syms), "leverage": lev,
+           "filter": args.filter, "vol_size": bool(args.vol_size),
            "risk": asdict(risk), "slots": slots, "trades_total": int(len(T)), "trades_taken": int(taken.sum()),
            "trades_cut_by_kill_switch": int(killed.sum()),
            "days_kill_switch": int((day_stop < 0).sum()), "days_profit_lock": int((day_stop > 0).sum()),
@@ -466,6 +487,7 @@ def main() -> None:
             symbols = sorted(last[last].index)
         strat = {"note": "written by coinbot.research.portfolio; read by coinbot.live.rulebot",
                  "leverage": lev, "risk": asdict(risk), "symbols": symbols, "universe": universe,
+                 "filters": [x for x in args.filter.split(",") if x], "vol_size": bool(args.vol_size),
                  "slots": [{"tf_min": sl["tf_min"], "side": sl["side"], "share": sl["share"],
                             "rule": asdict(rules[sl["rule"]]), "key": sl["rule"]} for sl in slots],
                  "backtest": res["periods"]}

@@ -61,8 +61,9 @@ def tf_table() -> str:
     return head + "\n".join(rows)
 
 
-def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL"), test_label: str | None = None) -> str:
-    label = {"IS": "2017~2023 (규칙·설정 선택)", "VAL": "2024.01~2025.06 (시간 단위 선택)",
+def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL"), test_label: str | None = None,
+                 val_label: str | None = None) -> str:
+    label = {"IS": "2017~2023 (규칙·설정 선택)", "VAL": val_label or "2024.01~2025.06 (시간 단위 선택)",
              "TEST": test_label or "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체",
              "PRE2017": "2014~2016 (다른 거래소 기록)"}
     out = ["| 구간 | 연환산 | 샤프 | 수익 난 날 (거래한 날 중) | 최악의 날 | 최악의 주 | 최악의 달 | 수익 난 달 | 최대 낙폭 | -2% 넘게 잃은 날 |",
@@ -149,11 +150,13 @@ def final_section() -> list[str]:
 
 
 def btc_section() -> list[str]:
-    sel, base = load_json("selection.json", BTC), load_json("portfolio_btc_final.json", BTC)
+    sel, pre = load_json("selection.json", BTC), load_json("portfolio_btc_final.json", BTC)
+    base = load_json("portfolio_btc_final_traders.json", BTC) or pre     # with the filters adopted from traders.md
     if not (sel and base):
         return []
     r = base["risk"]
-    g = base.get("grid") or {}
+    g = (pre or {}).get("grid") or {}
+    S2 = "btc2_" if base is not pre else "btc_"
     test_label = "2025.07~2026.12 (확인 구간)"
     lines = ["## 봇이 쓰는 전략: 비트코인 하나만 (config/rules_strategy.json)",
              "원칙 2 **비트코인(BTCUSDT) 하나만 거래**, 원칙 1 **하루 단위로 보고 수익은 최대로, 손실은 최소로**에 맞춰 다시 만들었다.", "",
@@ -168,6 +171,15 @@ def btc_section() -> list[str]:
              "후보: 하루 변동성 목표 0.3~1.2%, 킬 스위치 2%/3%/없음, 하루 손실 한도 1%/2%/없음, "
              "하루 수익 잠금 +0.5%/1%/2%/3%/없음.", "",
              "고른 시간 단위: " + ", ".join(tf_name(c["tf_min"]) for c in sel["chosen"]), ""]
+    if base is not pre and pre:
+        lines += [f"5. 그 뒤 코인 투자자 115명을 조사해 원칙을 시험했고([`traders.md`](traders.md)), 두 가지를 더했다: "
+                  "**변동성에 따른 크기 조절**(어제 변동성이 1년 중앙값보다 크면 작게, 0.5~2배)과 **반감기 사이클 필터**"
+                  "(반감기 후 0~540일 숏 금지, 540~900일 롱 금지). 채택 기준은 미리 정했다: 같은 위험에서 "
+                  "2017~2023과 2024.01~2025.06 **둘 다** 샤프가 좋아지고 가짜 필터(플라시보)보다 나을 것. "
+                  "그래서 2024.01~2025.06도 이제 선택에 쓴 기간이다. 레버리지는 같은 위험으로 다시 맞췄다. "
+                  f"더하기 전: 2017~2023 연 {pct(pre['periods']['IS']['cagr'])}·샤프 {pre['periods']['IS']['sharpe']:.2f}, "
+                  f"2024.01~2025.06 연 {pct(pre['periods']['VAL']['cagr'])}·샤프 {pre['periods']['VAL']['sharpe']:.2f}, "
+                  f"2025.07~ 연 {pct(pre['periods']['TEST']['cagr'])}·샤프 {pre['periods']['TEST']['sharpe']:.2f}.", ""]
     lines += rules_table(sel) + [""]
     lock = "없음" if r.get("lock", 1e9) >= 1e8 else f"+{100 * r['lock']:g}%"
     lines += [f"- 레버리지 {base['leverage']:.2f}배 (모든 규칙이 동시에 포지션을 잡았을 때 자본 대비 명목 금액), "
@@ -176,14 +188,15 @@ def btc_section() -> list[str]:
               f"최고점 대비 -{100 * r['dd']:.0f}%면 절반 크기, -{200 * r['dd']:.0f}%면 {r['pause_days']}일 휴식.",
               f"- 거래 {base['trades_taken']:,}건, 킬 스위치 발동 {base.get('days_kill_switch', 0)}일, "
               f"수익 잠금 발동 {base.get('days_profit_lock', 0)}일 (2017~2026 전체)", "",
-              period_table(base, test_label=test_label), "",
+              period_table(base, test_label=test_label,
+                           val_label="2024.01~2025.06 (시간 단위·필터 선택)" if base is not pre else None), "",
               "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in base["years"].items()), "",
               "최근 24개월: " + ", ".join(f"{k} {pct(v)}" for k, v in base["months_recent"].items()), ""]
-    grid = pd.DataFrame(base.get("risk_grid_in_sample") or [])
+    grid = pd.DataFrame((pre or base).get("risk_grid_in_sample") or [])
     if len(grid):
         sub = grid[(grid.target_daily_vol == r["target_daily_vol"]) & (grid["kill"] == r["kill"])
                    & (grid.daily_cap == r["daily_cap"])]
-        lines += ["### 하루 수익 잠금은 도움이 되나? (2017~2023, 나머지 설정은 같음)", "",
+        lines += ["### 하루 수익 잠금은 도움이 되나? (2017~2023, 필터를 더하기 전 전략, 나머지 설정은 같음)", "",
                   "| 수익 잠금 | 발동한 날 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 |", "|---|---|---|---|---|---|"]
         for x in sub.itertuples():
             lk = "없음" if x.lock >= 1e8 else f"+{100 * x.lock:g}%"
@@ -195,20 +208,30 @@ def btc_section() -> list[str]:
                   f"{pct(hi.target_daily_vol.iloc[0], 1, False)} 목표에서 잠금 없음 연 {pct(hi[hi['lock'] >= 1e8].cagr.max())}, "
                   f"+0.5% 잠금 연 {pct(hi[hi['lock'] == 0.005].cagr.max())}). "
                   "고른 설정의 +3% 잠금은 거의 발동하지 않아서 결과에 미치는 영향이 작다 — '매일 조금씩 확정'은 이 전략에 맞지 않는다.", ""]
-    stress = [("portfolio_btc_nocap.json", "손실 한도·킬 스위치·잠금 끔"), ("portfolio_btc_nolock.json", "수익 잠금만 끔"),
-              ("portfolio_btc_x2.json", "슬리피지 2배"), ("portfolio_btc_x3.json", "슬리피지 3배"),
-              ("portfolio_btc_fund3.json", "롱 펀딩비 3배 (8시간 0.03%)"),
-              ("portfolio_btc_um.json", "선물 가격으로 신호·체결 (2019.09~)"), ("portfolio_btc_lev2x.json", "레버리지 2배")]
+    stress = [(f"portfolio_{S2}nocap.json", "손실 한도·킬 스위치·잠금 끔"), (f"portfolio_{S2}nolock.json", "수익 잠금만 끔"),
+              (f"portfolio_{S2}x2.json", "슬리피지 2배"), (f"portfolio_{S2}x3.json", "슬리피지 3배"),
+              (f"portfolio_{S2}fund3.json", "롱 펀딩비 3배 (8시간 0.03%)"),
+              (f"portfolio_{S2}um.json", "선물 가격으로 신호·체결 (2019.09~)"), (f"portfolio_{S2}lev2x.json", "레버리지 2배")]
     got = [(load_json(f, BTC), t) for f, t in stress]
     got = [(j, t) for j, t in got if j]
     if got:
         lines += ["### 스트레스 테스트 (비트코인 전략)", ""] + stress_rows(got) + [""]
-    leg = load_json("portfolio_btc_legacy.json", BTC)
+        if base.get("days_kill_switch", 0) == 0:
+            lines += ["손실 한도·킬 스위치를 꺼도 결과가 같은 것은 이 전략이 백테스트에서 그 한도에 한 번도 닿지 않았기 때문이다"
+                      "(평가손익 포함 하루 -2%에 닿은 날이 없음). 한도는 백테스트에 없던 날을 위한 보험이다.", ""]
+    leg = load_json(f"portfolio_{S2}legacy.json", BTC)
     if leg and "PRE2017" in leg["periods"]:
         lines += ["### 2017년 이전 (비트스탬프 비트코인, 규칙 선택에 안 쓴 기간)", "", period_table(leg, ("PRE2017",)), "",
                   "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items() if int(y) < 2017), ""]
     par = load_json("parity_real.json", BTC)
-    if par:
+    par2 = load_json("parity_traders.json", BTC)
+    if par2 and base is not pre:
+        lines += ["### 봇 = 연구 코드 (비트코인 전략, 필터 포함)"]
+        for w in par2["windows"]:
+            lines.append(f"- 실제 봇 코드로 {w['start']}부터 {w['days']}일을 실제 1분봉으로 재생: 연구 시뮬레이터 거래 {w['total']}건 중 "
+                         f"**{w['matched']}건 일치**, 연구에 없는 봇 거래 {w['extra']}건, 필터가 막은 거래 {w['blocked_by_filter']}건.")
+        lines.append("")
+    elif par:
         lines += ["### 봇 = 연구 코드 (비트코인 전략)",
                   f"실제 봇 코드로 {par['start']}부터 {par['days']}일을 실제 1분봉으로 재생했다. 연구 시뮬레이터 거래 "
                   f"{par['total']}건 중 **{par['matched']}건 일치**, 연구에 없는 봇 거래 {par['extra']}건.", ""]
@@ -217,13 +240,17 @@ def btc_section() -> list[str]:
         st = json.loads(strat_p.read_text())
         if st.get("symbols") == ["BTCUSDT"]:
             m = min(x["share"] for x in st["slots"]) * st["leverage"]
+            vs = " (변동성 배수 1배일 때)" if st.get("vol_size") else ""
+            lo = (f" 변동성 크기 조절로 배수가 0.5배인 날은 {200 / m:,.0f} USDT, 거기에 낙폭 브레이크까지 겹치면 {400 / m:,.0f} USDT."
+                  if st.get("vol_size") else f" 낙폭 브레이크로 절반 크기일 때는 {200 / m:,.0f} USDT.")
             lines += ["### 필요한 자본",
-                      f"바이낸스 BTCUSDT 선물의 최소 주문은 100 USDT다. 가장 작은 규칙 한 건이 자본의 {pct(m, 1, False)}라서, "
-                      f"그 주문이 100 USDT를 넘으려면 자본 **약 {100 / m:,.0f} USDT** (낙폭 브레이크로 절반 크기일 때는 "
-                      f"{200 / m:,.0f} USDT)가 필요하다. 그보다 작으면 작은 규칙의 주문이 모였다가 100 USDT를 넘을 때 나가서, "
+                      f"바이낸스 BTCUSDT 선물의 최소 주문은 100 USDT다. 가장 작은 규칙 한 건이 자본의 {pct(m, 1, False)}{vs}라서, "
+                      f"그 주문이 100 USDT를 넘으려면 자본 **약 {100 / m:,.0f} USDT**가 필요하다.{lo} "
+                      "그보다 작으면 작은 규칙의 주문이 다른 규칙과 합쳐지거나 모였다가 100 USDT를 넘을 때 나가서, "
                       "결과가 백테스트와 조금씩 달라진다(봇은 실제 체결 수량으로 장부를 맞춘다).", ""]
     lines += ["### 솔직한 결론 (비트코인 전략)",
-              f"- 2017~2023에는 연 {pct(base['periods']['IS']['cagr'])}였지만, 규칙 선택에는 안 쓰고 시간 단위 선택에만 쓴 2024.01~2025.06은 "
+              f"- 2017~2023에는 연 {pct(base['periods']['IS']['cagr'])}였지만, 규칙 선택에는 안 쓰고 시간 단위"
+              + ("·필터" if base is not pre else "") + f" 선택에만 쓴 2024.01~2025.06은 "
               f"연 {pct(base['periods']['VAL']['cagr'])}, 2025.07~는 연 {pct(base['periods']['TEST']['cagr'])}다. "
               "최근의 우위는 0 근처다.",
               f"- 수익 난 날은 거래한 날의 {pct(base['periods']['ALL']['pos_days_traded'], 0, False)}뿐이다. "

@@ -1,0 +1,46 @@
+{
+ "symbols": [
+  "BTCUSDT"
+ ],
+ "rules": 12,
+ "filters": [
+  "cycle"
+ ],
+ "vol_size": true,
+ "windows": [
+  {
+   "start": "2025-11-03",
+   "days": 10,
+   "matched": 3,
+   "total": 3,
+   "extra": 0,
+   "blocked_by_filter": 7,
+   "closed": 3,
+   "last_gate": {
+    "day": 20405,
+    "long": false,
+    "short": true,
+    "mult": 0.8720100641641007
+   },
+   "longs_in_bot": 0,
+   "shorts_in_bot": 3
+  },
+  {
+   "start": "2026-11-23",
+   "days": 14,
+   "matched": 16,
+   "total": 16,
+   "extra": 0,
+   "blocked_by_filter": 0,
+   "closed": 16,
+   "last_gate": {
+    "day": 20794,
+    "long": true,
+    "short": true,
+    "mult": 0.5
+   },
+   "longs_in_bot": 7,
+   "shorts_in_bot": 9
+  }
+ ]
+}

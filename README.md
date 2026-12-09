@@ -15,25 +15,35 @@
 - 비트코인 1분봉 전체(2017.08~2026.12)로 1분봉~1주봉 44개 시간 단위 × 494개 규칙 × 3방향을 다시 탐색했다.
   고른 시간 단위는 **14분·30분·45분·3시간·12시간봉**, 규칙은 12개다(`config/rules_strategy.json`).
 - 위험 설정은 2017~2023만 보고 골랐다. 기준은 최악의 날 -2%·최대 낙폭 -10% 안에서 수익이 가장 큰 조합이다.
-  - 레버리지 0.6배
+  - 레버리지 0.52배 (아래 두 필터를 더한 뒤 같은 위험으로 다시 맞춤)
   - 하루 확정 손실 1%면 신규 진입 중단
   - 평가손익 포함 -2%면 전부 청산 (킬 스위치)
   - 평가손익 포함 +3%면 전부 청산하고 그날 수익 확정 (수익 잠금)
   - 최고점 대비 -5%면 절반 크기, -10%면 3일 휴식
+- **코인 투자자 115명 조사에서 가져온 두 가지** ([`reports/traders.md`](reports/traders.md)):
+  - 변동성에 따른 크기 조절: 어제 변동성(ATR%)이 1년 중앙값보다 크면 작게, 작으면 크게 (0.5~2배).
+  - 반감기 사이클 필터: 반감기 후 0~540일은 숏 금지, 540~900일은 롱 금지.
+  - 미리 정한 기준(같은 위험에서 2017~2023과 2024.01~2025.06 **둘 다** 샤프 개선 + 가짜 필터보다 나음)을 통과한 것만 넣었다.
+    추세 필터(200일선 등), ADX, 공포·탐욕 지수, 펀딩비, 주말 쉬기, 일목균형표, 변동성 돌파는 통과하지 못했다.
 
   | 구간 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 | 수익 난 달 |
   |---|---|---|---|---|---|
-  | 2017~2023 (규칙·설정 선택) | +14.2% | 1.80 | -1.81% | -4.7% | 64% |
-  | 2024.01~2025.06 (시간 단위 선택) | +3.3% | 0.59 | -1.30% | -5.5% | 44% |
-  | 2025.07~2026.12 | -0.9% | -0.34 | -0.63% | -4.9% | 44% |
-  | 2014~2016 (비트스탬프, 선택에 안 씀) | +4.7% | 0.74 | -2.55% | -4.8% | 47% |
+  | 2017~2023 (규칙·설정 선택) | +15.0% | 2.09 | -1.69% | -5.1% | 62% |
+  | 2024.01~2025.06 (시간 단위·필터 선택) | +7.3% | 1.37 | -1.25% | -3.4% | 50% |
+  | 2025.07~2026.12 (확인) | +0.6% | 0.21 | -0.82% | -3.8% | 39% |
+  | 2014~2016 (비트스탬프, 선택에 안 씀) | +11.3% | 1.68 | -2.65% | -3.0% | 58% |
+
+  필터를 더하기 전 같은 구간: +14.2% / +3.3% / -0.9% / +4.7%.
 
 - **정직한 요약.**
-  - 하루 손실은 작게 묶였다. 2017~2026에 -2%를 넘게 잃은 날이 없었다.
-  - 하지만 2024년 이후 수익은 0 근처다.
-  - 수익 난 날은 거래한 날의 42%뿐이다. "매일 수익"은 이 방식으로는 불가능하다.
+  - 하루 손실은 작게 묶였다. 2017~2026에 -2%를 넘게 잃은 날이 없었다 (2014~2016 기록에서는 1일).
+  - 2024.01~2025.06이 좋아진 것은 그 기간을 보고 필터를 골랐기 때문이기도 하다. 고를 때 안 쓴 2025.07 이후는 연 +0.6%로 0 근처다.
+  - 수익 난 날은 거래한 날의 43%뿐이다. "매일 수익"은 이 방식으로는 불가능하다.
   - 하루 수익 잠금은 낮게 걸수록 수익을 줄였다. 자세한 표는 [`reports/rules_research.md`](reports/rules_research.md)에 있다.
-- **필요한 자본**: BTCUSDT 선물 최소 주문이 100 USDT라서, 약 7,000 USDT 미만이면 백테스트대로 매매되지 않는다.
+- **필요한 자본**: BTCUSDT 선물 최소 주문이 100 USDT다. 가장 작은 규칙 한 건이 자본의 1.2%라서 약 8,200 USDT,
+  변동성 배수 0.5배인 날까지 맞추려면 약 16,500 USDT가 있어야 백테스트대로 매매된다.
+- **반감기 날짜는 손으로 넣는다** (`coinbot/research/filters.py`의 `HALVINGS`). 다음 반감기(2028년 4월 무렵)가 지나면 날짜를 추가할 것.
+  마지막 반감기가 1,400일 넘게 지나면 봇이 경고를 남긴다.
 - **판매·홍보 전에** [`reports/review.md`](reports/review.md) 2-6을 읽을 것.
   수익 난 날만 보여 주는 홍보는 구매자를 속이는 것이고, 법적 확인도 필요하다.
 
@@ -48,7 +58,15 @@ python -m coinbot.research.scan --symbols BTCUSDT
 python -m coinbot.research.select --min-trades 60 --min-sharpe 0.6
 python -m coinbot.research.portfolio --symbols BTCUSDT --grid --grid-lock --grid-vols 0.003,0.004,0.006,0.008,0.01,0.012 \
     --select-by cagr --max-worst-day 0.02 --max-mdd 0.10 --write-strategy --tag btc_final
+# 투자자 원칙 시험: 필터 하나씩 (--filter 이름, --vol-size), 같은 위험으로 레버리지 다시 맞춤 (--retarget)
+python -m coinbot.research.portfolio --symbols BTCUSDT --from-strategy config/rules_strategy.json --retarget \
+    --filter sma200 --tag tr_sma200            # 이름: sma50 sma100 sma200 adx20 adx25 noweekend fng funding cycle
+python -m coinbot.research.placebo           # 가짜 필터(요일·사이클 날짜 이동·크기 섞기)와 비교
+python -m coinbot.research.classic           # 변동성 돌파(k=0.3~0.7)·일목균형표
+python -m coinbot.research.portfolio --symbols BTCUSDT --from-strategy config/rules_strategy.json --retarget \
+    --vol-size --filter cycle --tag btc_final_traders --write-strategy    # 채택한 두 가지로 봇 설정 갱신
 unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report
+python -m coinbot.research.traders           # reports/traders.md (115명 표 + 시험 결과)
 ```
 
 ## 2단계 (2026-12): 시간 단위별 규칙 탐색 + 규칙 봇
@@ -173,6 +191,10 @@ coinbot/
               universe.py   그날 이전 정보만으로 고른 코인 목록(상장폐지 포함, 스테이블·주식 토큰 제외)
               select.py     2017~23로 규칙, 2024~25.6으로 시간 단위 선택
               portfolio.py  시간 단위 묶음 포트폴리오: 1시간마다 시가평가, 손실 한도·킬 스위치·낙폭 브레이크
+              filters.py    하루 단위 필터(반감기 사이클, 추세, ADX, 주말 …)와 변동성 크기 배수 — 봇도 같은 코드를 씀
+              placebo.py    필터를 같은 모양의 가짜 필터와 비교
+              classic.py    변동성 돌파·일목균형표 시험
+              traders.py    코인 투자자 115명 표와 출처, reports/traders.md
               report.py     reports/rules_research.md
   live/       bot.py        (1단계) 매매 루프 + 리스크 관리
               source.py     실시간 캔들(완성된 봉만) / 과거 재생
