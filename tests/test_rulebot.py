@@ -611,3 +611,35 @@ def test_coinone_fetch_fills_gaps_like_1m_bars():
     gap = df[(df.ts >= t0 + 40 * 300_000) & (df.ts < t0 + 45 * 300_000)]
     before = df[df.ts == t0 + 39 * 300_000].close.iloc[0]
     assert (gap[["open", "high", "low", "close"]] == before).all().all() and (gap.volume == 0).all()
+
+
+def test_days_file_and_daily_journal(tmp_path, monkeypatch):
+    """The bot writes one equity row per UTC day; the journal turns state, trades and days into a Korean report."""
+    from coinbot.live import journal as J
+    fetch, t0, _ = synthetic_fetch(n_min=30_000, seed=3)
+    rule = Rule("tsmom", "", {"n": 12})
+    strat = strategy([(15, rule, "both", 1.0)], ["BTCUSDT"], lev=1.0, risk=RB.Risk(daily_cap=1.0, dd=1e9))
+    feed = Feed(fetch, ["BTCUSDT"], [15], history=400)
+    start = t0 + 20_000 * MIN
+    feed.warmup(start)
+    tag = "t"
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0), feed, state_path=tmp_path / f"rulebot_state_{tag}.json",
+                     trades_path=tmp_path / f"rulebot_trades_{tag}.csv", days_path=tmp_path / f"rulebot_days_{tag}.csv")
+    for m in range(1, 5000):
+        bot.step(start + m * MIN)
+    days = pd.read_csv(tmp_path / f"rulebot_days_{tag}.csv")
+    n_days = (start + 4999 * MIN) // J.DAY_MS - start // J.DAY_MS
+    # a row when the bot first starts, then one at each 00:00 UTC
+    assert len(days) == n_days + 1 and (days.ms.iloc[1:] % J.DAY_MS < 2 * MIN).all() and days.btc.gt(0).all()
+    assert bot.st.start_ms == days.ms.iloc[0] and bot.st.start_equity == 10_000.0
+    tab = J.daily_table(bot.st.__dict__, days)
+    assert len(tab) == n_days and np.allclose(tab.eq0.iloc[1:].to_numpy(), tab.eq1.iloc[:-1].to_numpy())
+    day, md = J.journal(tag=tag, state_dir=tmp_path, final=True, now_ms=start + 4999 * MIN)
+    assert day == tab.day.iloc[-1] and "모의매매 일지" in md and "최종 평가" in md
+    trades = pd.read_csv(tmp_path / f"rulebot_trades_{tag}.csv")
+    t_last = tab.iloc[-1]
+    n_today = int(((trades.exit_ms >= t_last.t0) & (trades.exit_ms < t_last.t1)).sum())
+    assert (f"끝난 거래 {n_today}건" in md) if n_today else ("끝난 거래 없음" in md)
+    monkeypatch.setattr(J, "OUT", tmp_path)
+    idx = J.update_index(tag, tmp_path)
+    assert idx.count("](20") == n_days

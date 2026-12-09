@@ -364,8 +364,10 @@ class BotState:
 class RuleBot:
     def __init__(self, strat: Strategy, broker, feed: Feed, state_path: Path | None = None,
                  trades_path: Path | None = None, fee: float = 0.0005, slip: float = 0.0003,
-                 min_order: float = 6.0, control_dir: Path | None = None, universe=None, daily=None):
+                 min_order: float = 6.0, control_dir: Path | None = None, universe=None, daily=None,
+                 days_path: Path | None = None):
         self.s = strat
+        self.days_path = days_path            # one row per UTC day: equity at 00:00 UTC (= 09:00 Korean time)
         self.daily = daily                    # callable(day_ms) -> daily BTC bars before that day (day filters)
         self._gate_retry = 0
         self.universe = universe              # callable(day_start_ms) -> coins, or None for strat.symbols
@@ -424,6 +426,17 @@ class RuleBot:
         if not self.st.start_equity:
             self.st.start_equity, self.st.start_ms = eq, now_ms
         self.st.day, self.st.day_start, self.st.day_real = day, eq, 0.0
+        if self.days_path:
+            last = self.feed.last_minute("BTCUSDT") if "BTCUSDT" in self.feed.symbols else None
+            row = {"day": str(pd.Timestamp(day * DAY_MS, unit="ms").date()), "ms": now_ms, "equity": eq,
+                   "btc": last[4] if last else self.px.get("BTCUSDT", float("nan")),
+                   "open_positions": len(self.st.vpos)}
+            new = not Path(self.days_path).exists()
+            with open(self.days_path, "a", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=list(row))
+                if new:
+                    w.writeheader()
+                w.writerow(row)
         log.info("new day %s: equity %.2f, open virtual positions %d", pd.Timestamp(now_ms, unit="ms").date(),
                  eq, len(self.st.vpos))
 
@@ -784,7 +797,8 @@ def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, 
             for s_ in feed.symbols:
                 fetch(s_, INTERVAL[b], t_from - feed.need[b] * b * MIN_MS, now - 1, 10 ** 9)
     bot = RuleBot(strat, broker, feed, sp, STATE / f"rulebot_trades_{tag}.csv",
-                  fee=fee, min_order=min_order, control_dir=STATE, universe=universe, daily=daily_btc_from(fetch))
+                  fee=fee, min_order=min_order, control_dir=STATE, universe=universe, daily=daily_btc_from(fetch),
+                  days_path=STATE / f"rulebot_days_{tag}.csv")
     if t_from:
         log.info("paper: replaying %d missed minutes on recorded prices", (now - t_from) // MIN_MS)
         for t in range(t_from + MIN_MS, now + 1, MIN_MS):
