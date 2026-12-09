@@ -14,7 +14,10 @@ trades are then replayed in time order:
              no new trade opens until 00:00 UTC; open trades keep their stops
   brake      below the equity peak by dd (default 5%) every new trade is half size; below by 2 x dd
              trading pauses for `pause` days, then restarts at half size from the new level
-Profit and loss is booked when a trade closes (the bot marks to market; this is the closed-trade view).
+  kill       open trades are marked to market at every hour's close; at -2% for the day (marked) all
+             of them are closed at that close and nothing opens until 00:00 UTC (the bot checks
+             every minute, so this is the slower, more pessimistic version)
+Daily results are marked to market (the closed-trade view, P&L on the exit day, is saved too).
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ class Risk:
     target_daily_vol: float = 0.006     # ~11% a year
     max_leverage: float = 3.0           # gross notional / equity if every slice were in a trade at once
     daily_cap: float = 0.01             # stop opening trades after -1% realized in a UTC day
+    kill: float = 0.02                  # close everything at -2% for the day, marked to market
     dd: float = 0.05                    # half size below -5% from the peak
     pause_days: int = 3                 # pause after -10% from the peak
 
@@ -65,71 +69,127 @@ def coin_trades(args):
         for d in dirs:
             ei, xi, dr, net, rs = S.run_rule(rule, x, cond, k, d, costs or S.COSTS)
             if len(ei):
+                cost = -S.net_returns(rule, x.t, x.step, ei, xi, dr, np.zeros(len(ei)), rs, costs or S.COSTS)
+                gross = net + cost
+                entry = x.c[ei]
                 out.append(np.column_stack([np.full(len(ei), slot), x.t[ei] + x.step, x.t[xi] + x.step,
-                                            dr.astype(np.float64), net]))
+                                            dr.astype(np.float64), net, entry, entry * (1 + dr * gross)]))
     first = int(x.t[0])
-    trades = np.concatenate(out) if out else np.zeros((0, 5))
-    return sym, k, trades, first
+    trades = np.concatenate(out) if out else np.zeros((0, 7))
+    h1 = B.kbars(sym, 60, market)["close"]            # hourly closes, for marking open trades to market
+    closes = np.column_stack([h1.index.as_unit("ns").asi8 // 1_000_000, h1.to_numpy()])
+    return sym, k, trades, (first, closes)
+
+
+HOUR_MS = 3_600_000
 
 
 @nb.njit(cache=True)
-def _replay(slot, t_in, t_out, net, share, coin_first, day0, ndays, lev, cap, dd, pause_days):
-    """Event replay in time order (exits up to an entry's time are booked before that entry).
-    share[slot]: fraction of equity for one rule on all coins together (before leverage).
-    Returns daily P&L as a fraction of each day's starting equity, and which trades were taken."""
+def _replay(slot, coin, t_in, t_out, d, net, entry, exitp, share, coin_first, close_h, h0, nh,
+            lev, cap, kill, dd, pause_days):
+    """Event replay in time order, with every open trade marked to market at each hour's close.
+
+    close_h[c, k]: close of coin c in the hour that opens at h0 + k hours (forward-filled); h0 is 00:00 UTC.
+    Daily cap: no new trade after the day's closed-trade loss reaches cap x equity at 00:00.
+    Kill switch: when equity marked at an hour's close is down `kill` for the day, every open trade
+    is closed at that close (exit costs as the trade's own) and nothing opens until 00:00.
+    Returns daily returns marked to market, daily closed-trade returns, taken, killed, notional."""
     n = len(t_in)
+    nd = nh // 24 + 1
     order_in = np.argsort(t_in, kind="mergesort")
     order_out = np.argsort(t_out, kind="mergesort")
     notional = np.zeros(n)
     taken = np.zeros(n, np.bool_)
-    daily = np.zeros(ndays)
-    ncoins_day = np.zeros(ndays)
+    killed = np.zeros(n, np.bool_)
+    daily_mtm = np.zeros(nd)
+    daily_closed = np.zeros(nd)
+    ncoins_day = np.zeros(nd)
     for c in range(len(coin_first)):
-        d0 = max(0, (coin_first[c] - day0) // DAY_MS)
-        if d0 < ndays:
+        d0 = max(0, (coin_first[c] - h0) // DAY_MS)
+        if d0 < nd:
             ncoins_day[d0:] += 1
-    eq = 1.0; peak = 1.0; day_start = 1.0; cur = -1; day_real = 0.0
-    paused_until = -1; recovering = False; reset_level = 1.0
-    p = 0
-    for q in range(n + 1):
-        t_next = t_in[order_in[q]] if q < n else np.int64(2**62)
-        # 1) book exits up to the next entry
-        while p < n and t_out[order_out[p]] <= t_next:
-            j = order_out[p]
-            p += 1
-            if not taken[j]:
-                continue
-            dj = (t_out[j] - day0) // DAY_MS
-            if dj > cur:
-                cur = dj; day_start = eq; day_real = 0.0
-            pnl = notional[j] * net[j]
-            eq += pnl
-            day_real += pnl
-            if dj < ndays:
-                daily[dj] += pnl / day_start
-            if eq > peak:
-                peak = eq
-            if eq < peak * (1 - 2 * dd) and paused_until < dj:
-                paused_until = dj + pause_days        # pause, then restart at half size from here
-                peak = eq; reset_level = eq; recovering = True
-            if recovering and eq > reset_level * (1 + dd):
-                recovering = False
-        if q == n:
-            break
-        # 2) the entry
-        i = order_in[q]
-        di = (t_in[i] - day0) // DAY_MS
-        if di > cur:
-            cur = di; day_start = eq; day_real = 0.0
-        if di <= paused_until or day_real <= -cap * day_start:
-            continue
-        nc = ncoins_day[di] if di < ndays else 1.0
-        size = day_start * share[slot[i]] * lev / max(nc, 1.0)
-        if recovering or eq < peak * (1 - dd):
-            size *= 0.5
-        notional[i] = size
-        taken[i] = True
-    return daily, taken
+    open_list = np.empty(n, np.int64)
+    where = np.full(n, -1, np.int64)
+    n_open = 0
+    eq = 1.0; peak = 1.0; paused_until = -1; recovering = False; reset_level = 1.0
+    day = 0; day_start = 1.0; day_real = 0.0; day_killed = -1
+    p_in = 0; p_out = 0
+    BIG = np.int64(2**62)
+    for H in range(1, nh + 2):
+        t_mark = h0 + H * HOUR_MS
+        # events strictly before this hour mark, exits before entries at the same time
+        while True:
+            ni = t_in[order_in[p_in]] if p_in < n else BIG
+            no = t_out[order_out[p_out]] if p_out < n else BIG
+            if min(ni, no) >= t_mark:
+                break
+            if no <= ni:
+                j = order_out[p_out]
+                p_out += 1
+                if not taken[j] or killed[j]:
+                    continue
+                pnl = notional[j] * net[j]
+                eq += pnl
+                day_real += pnl
+                daily_closed[day] += pnl / day_start
+                k = where[j]
+                last = open_list[n_open - 1]
+                open_list[k] = last
+                where[last] = k
+                where[j] = -1
+                n_open -= 1
+                if eq > peak:
+                    peak = eq
+                if eq < peak * (1 - 2 * dd) and paused_until < day:
+                    paused_until = day + pause_days
+                    peak = eq; reset_level = eq; recovering = True
+                if recovering and eq > reset_level * (1 + dd):
+                    recovering = False
+            else:
+                i = order_in[p_in]
+                p_in += 1
+                if day <= paused_until or day_killed == day or day_real <= -cap * day_start:
+                    continue
+                size = day_start * share[slot[i]] * lev / max(ncoins_day[day], 1.0)
+                if recovering or eq < peak * (1 - dd):
+                    size *= 0.5
+                notional[i] = size
+                taken[i] = True
+                open_list[n_open] = i
+                where[i] = n_open
+                n_open += 1
+        # mark to market at this hour's close
+        hk = min(H - 1, nh - 1)
+        unreal = 0.0
+        for k in range(n_open):
+            i = open_list[k]
+            px = close_h[coin[i], hk]
+            if px == px and px > 0:
+                unreal += notional[i] / entry[i] * d[i] * (px - entry[i])
+        mtm = eq + unreal
+        if day_killed != day and mtm < day_start * (1 - kill):
+            for k in range(n_open):
+                i = open_list[k]
+                px = close_h[coin[i], hk]
+                if not (px == px and px > 0):
+                    px = entry[i]
+                gross_ret = d[i] * (exitp[i] / entry[i] - 1)
+                pnl = notional[i] / entry[i] * d[i] * (px - entry[i]) - notional[i] * (gross_ret - net[i])
+                eq += pnl
+                day_real += pnl
+                daily_closed[day] += pnl / day_start
+                killed[i] = True
+                where[i] = -1
+            n_open = 0
+            day_killed = day
+            mtm = eq
+        if H % 24 == 0:                       # 00:00 UTC: close the day
+            daily_mtm[day] = mtm / day_start - 1
+            day += 1
+            if day >= nd:
+                break
+            day_start = mtm; day_real = 0.0
+    return daily_mtm, daily_closed, taken, killed, notional
 
 
 def stats(daily: pd.Series) -> dict:
@@ -167,7 +227,7 @@ def main() -> None:
     ap.add_argument("--fee-taker", type=float, default=None)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--mem-gb", type=float, default=10.0)
-    ap.add_argument("--no-cap", action="store_true", help="turn off the daily cap and drawdown brake")
+    ap.add_argument("--no-cap", action="store_true", help="turn off daily cap, kill switch and drawdown brake")
     ap.add_argument("--lev", type=float, default=None, help="fixed leverage instead of the volatility target")
     ap.add_argument("--selection", default=str(S.OUT / "selection.json"))
     ap.add_argument("--tag", default="")
@@ -178,7 +238,7 @@ def main() -> None:
     rules = rule_index()
     risk = Risk()
     if args.no_cap:
-        risk = Risk(daily_cap=1e9, dd=1e9)
+        risk = Risk(daily_cap=1e9, kill=1e9, dd=1e9)
     costs = None
     if args.slip_mult != 1.0 or args.fee_taker is not None:
         c0 = S.COSTS
@@ -200,46 +260,60 @@ def main() -> None:
     syms = B.available(args.market)
     if args.market == "um":
         syms = [s for s in syms if s in B.available("spot")]
-    trades, firsts = [], {}
+    trades, firsts, daily_close = [], {}, {}
     ctxp = mp.get_context("fork")
     for workers, tfs in S.phases(list(items_by_tf), args.workers, args.mem_gb):
         jobs = [(s, tf, items_by_tf[tf], args.market, costs) for tf in tfs for s in syms]
         with ctxp.Pool(workers, maxtasksperchild=8) as pool:
-            for sym, tf, tr, first in pool.imap_unordered(coin_trades, jobs):
+            for sym, tf, tr, extra in pool.imap_unordered(coin_trades, jobs):
                 if tr is None:
                     continue
+                first, cl = extra
                 firsts[sym] = min(firsts.get(sym, first), first)
+                daily_close[sym] = cl
                 trades.append(np.column_stack([tr, np.full(len(tr), syms.index(sym))]))
                 log.info("%s %dm: %d trades", sym, tf, len(tr))
     T = np.concatenate(trades)
     slot, t_in, t_out, net = T[:, 0].astype(np.int64), T[:, 1].astype(np.int64), T[:, 2].astype(np.int64), T[:, 4]
+    dr, entry_px, exit_px, coin = T[:, 3], T[:, 5], T[:, 6], T[:, 7].astype(np.int64)
     share = np.array([s["share"] for s in slots])
-    day0 = (int(t_in.min()) // DAY_MS) * DAY_MS
-    ndays = int((int(t_out.max()) - day0) // DAY_MS) + 1
+    h0 = (int(t_in.min()) // DAY_MS) * DAY_MS
+    nh = int((int(t_out.max()) - h0) // HOUR_MS) + 1
+    nh = (nh // 24 + 1) * 24
+    ndays = nh // 24 + 1
     coin_first = np.array([firsts.get(s, 2**62) for s in syms], np.int64)
-    dates = pd.date_range(pd.Timestamp(day0, unit="ms", tz="UTC"), periods=ndays, freq="D")
+    dates = pd.date_range(pd.Timestamp(h0, unit="ms", tz="UTC"), periods=ndays, freq="D")
+    close_h = np.full((len(syms), nh), np.nan)
+    for sym, cl in daily_close.items():
+        hi = (cl[:, 0].astype(np.int64) - h0) // HOUR_MS
+        ok = (hi >= 0) & (hi < nh)
+        close_h[syms.index(sym), hi[ok]] = cl[ok, 1]
+    close_h = np.ascontiguousarray(pd.DataFrame(close_h.T).ffill().to_numpy().T)
 
     def run(lev, rk):
-        daily, taken = _replay(slot, t_in, t_out, net, share, coin_first, day0, ndays, lev,
-                               rk.daily_cap, rk.dd, rk.pause_days)
-        return pd.Series(daily, index=dates), taken
+        mtm, closed, taken, killed, _ = _replay(slot, coin, t_in, t_out, dr, net, entry_px, exit_px, share,
+                                                coin_first, close_h, h0, nh, lev, rk.daily_cap, rk.kill,
+                                                rk.dd, rk.pause_days)
+        return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed
 
     # leverage: hit the volatility target on the in-sample period (before 2024), without caps
     if args.lev is not None:
         lev = args.lev
     else:
-        d1, _ = run(1.0, Risk(daily_cap=1e9, dd=1e9))
+        d1 = run(1.0, Risk(daily_cap=1e9, kill=1e9, dd=1e9))[0]
         is_part = d1[(d1.index >= "2017-01-01") & (d1.index < "2024-01-01")]
         if len(is_part) < 100:            # legacy: use everything
             is_part = d1
         lev = float(min(risk.max_leverage, risk.target_daily_vol / max(is_part.std(), 1e-9)))
-    daily, taken = run(lev, risk)
+    daily, closed_daily, taken, killed = run(lev, risk)     # headline: marked to market every hour
     first_day = dates[np.flatnonzero(daily.to_numpy() != 0)[0]] if (daily != 0).any() else dates[0]
     daily = daily[daily.index >= first_day]
+    closed_daily = closed_daily[closed_daily.index >= first_day]
     periods = {"ALL": (None, None), "IS": ("2017-01-01", "2024-01-01"), "VAL": ("2024-01-01", "2025-07-01"),
                "TEST": ("2025-07-01", "2027-01-01"), "PRE2017": (None, "2017-01-01")}
     res = {"market": args.market, "slip_mult": args.slip_mult, "fee_taker": args.fee_taker, "leverage": lev,
            "risk": asdict(risk), "slots": slots, "trades_total": int(len(T)), "trades_taken": int(taken.sum()),
+           "trades_cut_by_kill_switch": int(killed.sum()),
            "periods": {}, "years": {}, "months_recent": {}}
     for name, (a, b) in periods.items():
         part = daily
@@ -249,6 +323,15 @@ def main() -> None:
             part = part[part.index < b]
         if len(part) >= 30:
             res["periods"][name] = stats(part)
+    res["periods_closed_trade_view"] = {}
+    for name, (a, b) in periods.items():
+        part = closed_daily
+        if a:
+            part = part[part.index >= a]
+        if b:
+            part = part[part.index < b]
+        if len(part) >= 30:
+            res["periods_closed_trade_view"][name] = stats(part)
     for y, part in daily.groupby(daily.index.year):
         res["years"][int(y)] = stats(part)
     m = (1 + daily).groupby(daily.index.to_period("M")).prod() - 1
@@ -256,8 +339,8 @@ def main() -> None:
     tag = args.tag or f"{args.market}_x{args.slip_mult:g}" + ("_nocap" if args.no_cap else "")
     out = S.OUT / f"portfolio_{tag}.json"
     out.write_text(json.dumps(res, indent=1, ensure_ascii=False))
-    daily.to_frame("ret").to_parquet(S.OUT / f"portfolio_daily_{tag}.parquet")
-    log.info("leverage %.2f, trades %d (taken %d)", lev, len(T), taken.sum())
+    pd.DataFrame({"ret": daily, "ret_closed": closed_daily}).to_parquet(S.OUT / f"portfolio_daily_{tag}.parquet")
+    log.info("leverage %.2f, trades %d (taken %d, cut by the kill switch %d)", lev, len(T), taken.sum(), killed.sum())
     if args.write_strategy:
         strat = {"note": "written by coinbot.research.portfolio; read by coinbot.live.rulebot",
                  "leverage": lev, "risk": asdict(risk), "symbols": syms,
