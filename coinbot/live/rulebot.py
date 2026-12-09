@@ -9,6 +9,9 @@ Manual control: create state/STOP to stop opening positions, state/FLATTEN to cl
 State and trade log: state/rulebot_state_<network>.json, state/rulebot_trades_<network>.csv.
 
 How it trades (the same as research/sim.py and research/portfolio.py):
+  * coins: with "universe" in the strategy file, every day at 00:00 UTC the top N coins by average
+    daily traded value over the previous 30 days (live/universe.py, the same rule as research/universe.py);
+    new positions open only on those, positions already open on a coin that dropped out run to their exit
   * when a k-minute bar closes (epoch-aligned), every rule of the k-minute sleeve is evaluated on every
     coin with the research code: same bars, same indicators, same signal functions
   * each (rule, coin, direction) holds at most one virtual position: entry at the bar close; stop and
@@ -19,7 +22,7 @@ How it trades (the same as research/sim.py and research/portfolio.py):
 Risk (the same rules as the portfolio replay):
   * size from the equity at 00:00 UTC, leverage from the strategy file (set for a volatility target)
   * daily cap: after the day's realized loss reaches daily_cap no new position opens until 00:00 UTC
-  * kill switch: at `kill` (2%) down for the day including open positions, everything is closed
+  * kill switch: at `kill` down for the day including open positions, everything is closed
   * drawdown brake: half size below the peak by dd; pause for pause_days below it by 2 x dd
 """
 from __future__ import annotations
@@ -38,9 +41,11 @@ import numpy as np
 import pandas as pd
 
 from coinbot.config import DATA, ROOT, STATE
-from coinbot.live.feed import Feed, binance_fetch, replay_fetch
+from coinbot.live.feed import Feed, binance_fetch, download_recent_1m, replay_fetch
+from coinbot.live.universe import BinanceUniverse, FrameUniverse
 from coinbot.research.ind import Ctx
 from coinbot.research.rules import Rule, conditions, signals
+from coinbot.research.scan import MIN_BARS
 
 log = logging.getLogger("rulebot")
 MIN_MS = 60_000
@@ -64,7 +69,9 @@ class Risk:
     dd: float = 0.05
     pause_days: int = 3
     kill: float = 0.02              # kill switch: day down this much including open positions
-    disaster: float = 0.15          # exchange-side stop this far from the price when the net position opens
+    disaster: float = 0.30          # exchange-side stop this far from the price when the net position opens:
+                                    # only for when the bot is down; not in the backtest, so wide enough not to
+                                    # cut ordinary swings (at 15% it fired on a normal ZEC week in the replay)
 
 
 @dataclass
@@ -72,7 +79,8 @@ class Strategy:
     slots: list[Slot]
     leverage: float
     risk: Risk
-    symbols: list[str]
+    symbols: list[str]                 # fixed coins, or with `universe` only a starting point
+    universe: dict | None = None       # {"top_n": 25, ...}: coins picked every day like the research
 
     @property
     def tfs(self) -> list[int]:
@@ -91,7 +99,7 @@ def load_strategy(path: Path = STRATEGY) -> Strategy:
         if s.rule.mode != "market":
             raise ValueError(f"slot {s.idx}: only market-order rules can be traded by the bot")
     risk = Risk(**{k: v for k, v in js.get("risk", {}).items() if k in Risk.__dataclass_fields__})
-    return Strategy(slots, float(js["leverage"]), risk, list(js["symbols"]))
+    return Strategy(slots, float(js["leverage"]), risk, list(js["symbols"]), js.get("universe"))
 
 
 # ---------------------------------------------------------------- brokers (net position per coin)
@@ -250,13 +258,17 @@ class BotState:
     vpos: dict = field(default_factory=dict)
     sent: dict = field(default_factory=dict)     # net qty per symbol after the bot's last order
     stop_side: dict = field(default_factory=dict)
+    members: list = field(default_factory=list)  # coins new positions may open on today (daily universe)
+    members_day: int = -1
 
 
 class RuleBot:
     def __init__(self, strat: Strategy, broker, feed: Feed, state_path: Path | None = None,
                  trades_path: Path | None = None, fee: float = 0.0005, slip: float = 0.0003,
-                 min_order: float = 6.0, control_dir: Path | None = None):
+                 min_order: float = 6.0, control_dir: Path | None = None, universe=None):
         self.s = strat
+        self.universe = universe              # callable(day_start_ms) -> coins, or None for strat.symbols
+        self._universe_retry = 0
         self.broker = broker
         self.feed = feed
         self.state_path = state_path
@@ -351,17 +363,40 @@ class RuleBot:
     def _size(self) -> float:
         st = self.st
         half = st.recovering or st.real_eq < st.peak * (1 - self.s.risk.dd)
-        return st.day_start * self.s.leverage / max(len(self.s.symbols), 1) * (0.5 if half else 1.0)
+        return st.day_start * self.s.leverage / max(len(self._members()), 1) * (0.5 if half else 1.0)
+
+    # ---- which coins
+    def _members(self) -> list[str]:
+        """Coins a new position may open on (today's universe, or the fixed list)."""
+        return self.st.members if self.universe is not None else self.s.symbols
+
+    def _active(self) -> list[str]:
+        """Coins to watch: today's members plus any coin a virtual position is still open on."""
+        return list(dict.fromkeys(self._members() + sorted({v.symbol for v in self.st.vpos.values()})))
+
+    def _refresh_universe(self, now_ms: int) -> None:
+        day = now_ms // DAY_MS
+        if self.universe is not None and self.st.members_day != day and now_ms >= self._universe_retry:
+            try:
+                got = list(self.universe(day * DAY_MS))
+            except Exception:                       # noqa: BLE001 - keep yesterday's coins, retry in 10 min
+                log.exception("universe update failed; keeping the previous coins for now")
+                got = []
+                self._universe_retry = now_ms + 10 * MIN_MS
+            if got:
+                self.st.members, self.st.members_day = got, day
+        self.feed.set_symbols(self._active() + ["BTCUSDT"], now_ms)
 
     # ---- one step per closed minute
     def step(self, now_ms: int) -> None:
         self.feed.update(now_ms)
         self._roll_day(now_ms)
+        self._refresh_universe(now_ms)
         # every 1m bar since the last processed minute (one bar normally; more after downtime)
         since = self.st.last_ms if self.st.last_ms else now_ms - MIN_MS
         since = max(since, now_ms - 1000 * MIN_MS)
         mins = {}
-        for sym in self.s.symbols:
+        for sym in self._active():
             rows = self.feed.minutes(sym, since)
             if len(rows):
                 mins[sym] = rows
@@ -409,9 +444,10 @@ class RuleBot:
         btc = btc[["open", "high", "low", "close"]] if len(btc) else None
         may_open = self._may_open(now_ms)
         size = self._size()
-        for sym in self.s.symbols:
+        members = set(self._members())
+        for sym in self._active():
             bars = self.feed.bars(sym, tf)
-            if len(bars) < 300 or bars.index[-1].value // 1_000_000 + tf * MIN_MS != now_ms:
+            if len(bars) < MIN_BARS or bars.index[-1].value // 1_000_000 + tf * MIN_MS != now_ms:
                 continue                               # stale or too little history: no decision
             x = Ctx(bars, tf * MIN_MS, None if sym == "BTCUSDT" else btc)
             cond = conditions(x)
@@ -430,7 +466,7 @@ class RuleBot:
                             self._book_exit(v, c, now_ms, "signal")
                         elif int(s["hold"]) > 0 and v.held >= int(s["hold"]):
                             self._book_exit(v, c, now_ms, "max hold")
-                    if key in self.st.vpos or not may_open or not (0 < nt < 1):
+                    if key in self.st.vpos or not may_open or sym not in members or not (0 < nt < 1):
                         continue
                     go = bool(s["le"][j]) if d > 0 else bool(s["se"][j])
                     if not go:
@@ -475,23 +511,38 @@ class RuleBot:
 
 # ---------------------------------------------------------------- entry points
 def make_feed(strat: Strategy, fetch, pause: float = 0.0) -> Feed:
-    syms = list(dict.fromkeys(strat.symbols + ["BTCUSDT"]))
+    # with a daily universe the bot adds the day's coins itself
+    syms = list(dict.fromkeys((strat.symbols if not strat.universe else []) + ["BTCUSDT"]))
     return Feed(fetch, syms, strat.tfs, pause=pause)
 
 
+def research_universe(strat: Strategy) -> FrameUniverse:
+    """The research membership (all spot coins, from the local 1h archive) for replays."""
+    from coinbot.research import bars as B
+    from coinbot.research.universe import membership
+    u = strat.universe or {}
+    return FrameUniverse(membership(B.available("spot1h"), "spot1h", int(u.get("top_n", 25)),
+                                    float(u.get("min_adv", 0.0)), int(u.get("min_age_days", 0))))
+
+
 def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, symbols: list[str] | None = None,
-           state_dir: Path | None = None) -> RuleBot:
+           state_dir: Path | None = None, universe=None) -> RuleBot:
     if symbols:
         strat = Strategy(strat.slots, strat.leverage, strat.risk, symbols)
-    fetch = replay_fetch("spot")
-    feed = make_feed(strat, fetch)
     t0 = int(pd.Timestamp(start, tz="UTC").value // 1_000_000)
     t1 = t0 + int(days * DAY_MS)
+    if strat.universe and universe is None:
+        universe = research_universe(strat)
+    if universe is not None:                       # 1m bars for coins outside the 1m archive
+        coins = sorted({c for d in range(t0 // DAY_MS, t1 // DAY_MS + 1) for c in universe(d * DAY_MS)})
+        download_recent_1m(coins, t0 - DAY_MS, t1)
+    fetch = replay_fetch("spot")
+    feed = make_feed(strat, fetch)
     fetch.keep = {b: t0 - (feed.need[b] + 10) * b * MIN_MS for b in feed.bases}
     feed.warmup(t0)
     broker = PaperNet(cash)
     bot = RuleBot(strat, broker, feed, None,
-                  (state_dir / "rulebot_replay_trades.csv") if state_dir else None)
+                  (state_dir / "rulebot_replay_trades.csv") if state_dir else None, universe=universe)
     for now in range(t0 + MIN_MS, t1 + 1, MIN_MS):
         bot.step(now)
     return bot
@@ -513,19 +564,27 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path) -> None
         client = BinanceFutures(sec["BINANCE_API_KEY"], sec["BINANCE_API_SECRET"], mode=network)
         client.sync_time()
         broker = BinanceNet(client)
+    if not strat.universe:
         perps = client.perpetuals()
         missing = [s for s in strat.symbols if s not in perps]
         if missing:
             log.warning("not tradable as perpetuals, left out: %s", missing)
             strat = Strategy(strat.slots, strat.leverage, strat.risk, [s for s in strat.symbols if s in perps])
+    universe = None
+    if strat.universe:
+        u = strat.universe
+        universe = BinanceUniverse(client, int(u.get("top_n", 25)), float(u.get("min_adv", 0.0)),
+                                   int(u.get("min_age_days", 0)))
     feed = make_feed(strat, binance_fetch(client), pause=0.05)
     now = int(time.time() * 1000) // MIN_MS * MIN_MS
     feed.warmup(now)
     STATE.mkdir(parents=True, exist_ok=True)
     bot = RuleBot(strat, broker, feed, STATE / f"rulebot_state_{network}.json", STATE / f"rulebot_trades_{network}.csv",
-                  control_dir=STATE)
-    log.info("rule bot on %s: %d rules on %s, %d coins, leverage %.2f", broker.name, len(strat.slots),
-             ", ".join(f"{k}m" for k in strat.tfs), len(strat.symbols), strat.leverage)
+                  control_dir=STATE, universe=universe)
+    log.info("rule bot on %s: %d rules on %s, %s, leverage %.2f", broker.name, len(strat.slots),
+             ", ".join(f"{k}m" for k in strat.tfs),
+             f"top {strat.universe.get('top_n')} coins by 30-day traded value, picked daily" if strat.universe
+             else f"{len(strat.symbols)} coins", strat.leverage)
     while True:
         nxt = (int(time.time() * 1000) // MIN_MS + 1) * MIN_MS
         time.sleep(max(0.0, (nxt - time.time() * 1000) / 1000 + 3.0))   # let the exchange close the bar

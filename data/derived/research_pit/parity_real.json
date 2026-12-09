@@ -1,0 +1,16 @@
+{
+ "start": "2026-11-24",
+ "days": 7,
+ "universe": {
+  "top_n": 25,
+  "min_adv": 0.0,
+  "min_age_days": 0
+ },
+ "coins": 27,
+ "rules": 12,
+ "matched": 59,
+ "total": 59,
+ "extra": 0,
+ "closed": 59,
+ "open_at_end": 69
+}

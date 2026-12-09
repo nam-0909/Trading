@@ -8,7 +8,60 @@
 > 미래 정보를 쓰지 않도록 검증했지만, 과거에 통한 패턴이 앞으로도 통한다는 보장은 없다. 레버리지 거래는 원금 이상의
 > 손실 위험이 있다. **반드시 테스트넷(가짜 돈) → 소액 실거래 순서로** 확인할 것.
 
-## 결과 요약
+## 2단계 (2026-12): 시간 단위별 규칙 탐색 + 규칙 봇
+
+요청: 1분·2분·3분…으로 시간 단위를 늘려 가며 볼린저밴드·이동평균 등 모든 지표로 규칙을 만들고 찾아서,
+가장 좋은 시간 단위 5개로 매일 매매하되 손실은 감내할 수 있게. 첫째 원칙은 "돈을 잃지 않는다".
+
+- 보고서: [`reports/rules_research.md`](reports/rules_research.md) (모든 표), 검수: [`reports/review.md`](reports/review.md)
+- **"절대 잃지 않는" 전략은 찾지 못했고, 존재한다고 볼 근거도 없다.** 할 수 있는 것은 손실의 크기를 정해 두는 것이다
+  (하루 손실 한도, 킬 스위치, 낙폭 브레이크, 거래소 비상 손절, 낮은 레버리지).
+- **1~30분봉은 비용 후 남는 규칙이 없다.** 왕복 비용(수수료+슬리피지 약 0.16%)이 거래당 기대수익보다 크다. 쓸 만한 규칙은 1시간봉 이상에서만 나왔다.
+- **처음 고른 25개 코인은 사후 선택이었다.** 그 목록은 "지금" 큰 코인이라 PEPE·SUI·TAO처럼 오른 뒤 커진 코인이 들어 있어,
+  추세추종 규칙이 실제보다 좋아 보였다. 그래서 상장폐지 코인 포함 716개 전체에서 **매일 직전 30일 거래대금 상위 25개**만 거래하는 방식으로 탐색을 다시 했다.
+- **최종 전략** (봇 기본값, `config/rules_strategy.json`): 1시간·4시간·8시간·1일봉의 추세·돌파 규칙 12개.
+  5개를 고르려 했지만 기준(2017~2023 성적 + 2024~2025.6에도 플러스)을 통과한 시간 단위가 4개뿐이었다.
+
+  | 구간 | 연환산 | 샤프 | 수익 난 날 | 최악의 날 | 최대 낙폭 |
+  |---|---|---|---|---|---|
+  | 2017~2023 (규칙 선택) | +13.2% | 1.60 | 51% | -2.17% | -5.2% |
+  | 2024.01~2025.06 | -0.0% | 0.03 | 46% | -1.54% | -6.5% |
+  | 2025.07~2026.12 | -0.8% | -0.25 | 49% | -0.93% | -4.1% |
+
+  **정직한 요약: 2024년 이후로는 벌지 못했다(거의 0, 약간 마이너스). 손실은 작게 묶였다.** 실제 돈으로 수익을 기대하고 돌릴 근거는 아직 없다.
+
+### 규칙 봇 실행
+
+```bash
+python -m coinbot.live.rulebot run --network paper              # 실시간 가격, 가상 체결 (키 불필요)
+python -m coinbot.live.rulebot run --network testnet            # 바이낸스 선물 테스트넷 (테스트넷 키)
+python -m coinbot.live.rulebot run --network live --live        # 실제 돈: 두 옵션 모두 필요
+python -m coinbot.live.rulebot replay --start 2026-11-24 --days 3   # 과거 데이터로 봇 전체 동작 재생
+```
+
+- 매일 00:00 UTC에 직전 30일 거래대금 상위 25개 코인(선물 상장된 것)을 고르고, 그 코인에서만 새 포지션을 연다.
+- 규칙마다·코인마다 가상 포지션을 두고, 거래소에는 코인별 순포지션만 시장가로 맞춘다. 손절은 1분마다 확인한다.
+  봇이 꺼져 있던 동안의 손절도 다시 켜질 때 소급해서 확인한다. 거래소에는 -30% 비상 손절(봇이 꺼졌을 때 대비)을 걸어 둔다.
+- 위험 한도: 레버리지(전체 노출) 0.32배, 하루 확정 손실 1%면 그날 신규 진입 중단, 평가손익 포함 -3%면 전부 청산(킬 스위치),
+  최고점 대비 -5%면 절반 크기, -10%면 3일 휴식.
+- 멈추기: `state/STOP` 파일 → 신규 진입 중단, `state/FLATTEN` 파일 → 전부 청산 후 종료.
+  상태는 `state/rulebot_state_<network>.json`, 거래 기록은 `state/rulebot_trades_<network>.csv`.
+- **계좌가 작으면 백테스트대로 매매되지 않는다.** 가상 포지션 하나가 1만 USDT 계좌에서 중간값 약 8 USDT이고,
+  바이낸스 최소 주문금액은 5 USDT(BTC는 100 USDT)다. 백테스트에 가깝게 따라가려면 3만~5만 USDT 이상이 필요하다.
+
+### 연구 다시 돌리기
+
+```bash
+python -m coinbot.data.download all --top 25                     # 1h 전 종목 + 상위 25개 1분봉
+python -m coinbot.research.scan                                  # 1차: 25개 코인, 1분~1주봉 44개 시간 단위
+export COINBOT_RESEARCH_OUT=data/derived/research_pit            # 최종: 매일 상위 25개 코인
+python -m coinbot.research.scan --market spot1h --top-n 25 --tf 60 120 180 240 360 480 720 1440 2880 4320 10080
+python -m coinbot.research.select
+python -m coinbot.research.portfolio --market spot1h --top-n 25 --grid --kill 0.03 --write-strategy --tag pit_top25
+unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report  # reports/rules_research.md
+```
+
+## 1단계 결과 요약 (패턴 분석 + 1일봉 모델)
 
 - 분석 보고서: [`reports/pattern_report.md`](reports/pattern_report.md) (시간대별 상승·하락 패턴, 캔들 패턴 성적, 추세 통계)
 - 조합 규칙: [`reports/rules_report.md`](reports/rules_report.md) (IF-THEN 규칙과 2024~26 검증 결과)
@@ -68,9 +121,20 @@ coinbot/
   exchange/   binance_futures.py  바이낸스 선물 REST(서명, 레버리지, 격리마진, 시장가, 손절/익절 주문)
               coinone.py          코인원 v2.1 (현물)
               brokers.py          모의계좌 / 바이낸스 / 코인원 공통 인터페이스
-  live/       bot.py        매매 루프 + 리스크 관리
+  research/   bars.py       1분봉(또는 1시간봉)에서 임의의 k분봉을 정확히 합성(유닉스 시각 기준 정렬)
+              ind.py rules.py  지표와 규칙 494개(20개 계열 + 조건 2개 조합) — 봇도 같은 코드를 씀
+              sim.py        규칙 시뮬레이터(numba): 손절/익절/보유 한도/갭, 비용 포함
+              scan.py       전 규칙 × 전 코인 × 시간 단위 탐색 (--top-n: 그날그날 상위 N개 코인)
+              universe.py   그날 이전 정보만으로 고른 코인 목록(상장폐지 포함, 스테이블·주식 토큰 제외)
+              select.py     2017~23로 규칙, 2024~25.6으로 시간 단위 선택
+              portfolio.py  시간 단위 묶음 포트폴리오: 1시간마다 시가평가, 손실 한도·킬 스위치·낙폭 브레이크
+              report.py     reports/rules_research.md
+  live/       bot.py        (1단계) 매매 루프 + 리스크 관리
               source.py     실시간 캔들(완성된 봉만) / 과거 재생
               run.py        실행 진입점(모의·테스트넷·실거래·재생)
+              rulebot.py    (2단계) 규칙 봇: 가상 포지션 → 코인별 순포지션, 1분 손절, 재시작 소급
+              feed.py       연구와 같은 k분봉을 실시간으로 만드는 데이터 공급
+              universe.py   매일 00:00 UTC 상위 25개 코인 선정(연구와 같은 규칙)
 tests/        미래 정보 누수, 봉 합성, 라벨, 청산 시뮬레이션, 포지션 크기, 봇 동작 테스트
 ```
 

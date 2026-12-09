@@ -51,30 +51,44 @@ def binance_fetch(client) -> Fetch:
     return fetch
 
 
+RECENT_1M = B.RAW / "spot" / "1m_recent"      # short 1m files for coins without the full 1m archive
+
+
 class ReplayFetch:
-    """Serve history from the local 1m archive (for replays and tests). keep[b] = earliest open
-    time (ms) worth keeping for base interval b; older rows are dropped so 25 coins of 1m history
-    do not have to sit in memory."""
+    """Serve history from the local archive (for replays and tests). keep[b] = earliest open
+    time (ms) worth keeping for base interval b; older rows are dropped so many coins of 1m history
+    do not have to sit in memory. Hourly and longer bars come from the 1h archive of every spot coin
+    (identical to 1m resampled); 1m bars from the 1m archive, else from RECENT_1M, else none."""
 
     def __init__(self, market: str = "spot"):
         self.market = market
         self.keep: dict[int, int] = {}
         self.cache: dict = {}
 
+    def _frame(self, symbol: str, b: int) -> pd.DataFrame:
+        if b >= 60 and B._path(symbol, "spot1h").exists():
+            r = B.kbars(symbol, b, "spot1h")
+        elif B._path(symbol, self.market).exists():
+            m1 = B.load_1m(symbol, self.market)
+            r = m1.set_index(pd.to_datetime(m1["ts"], unit="ms", utc=True)) if b == 1 else B.resample_minutes(m1, b)
+            B.load_1m.cache_clear()
+        elif b == 1 and (RECENT_1M / f"{symbol}.parquet").exists():
+            m1 = pd.read_parquet(RECENT_1M / f"{symbol}.parquet")
+            r = m1.set_index(pd.to_datetime(m1["ts"], unit="ms", utc=True))
+        else:
+            return pd.DataFrame(columns=list(COLS))
+        df = r.reset_index(drop=True)
+        if "ts" not in df:
+            df.insert(0, "ts", r.index.as_unit("ns").asi8 // 1_000_000)
+        return df
+
     def __call__(self, symbol, interval, start_ms, end_ms, limit):
         b = next(k for k, v in INTERVAL.items() if v == interval)
         key = (symbol, b)
         if key not in self.cache:
-            m1 = B.load_1m(symbol, self.market)
-            if b == 1:
-                df = m1
-            else:
-                r = B.resample_minutes(m1, b)
-                df = r.reset_index(drop=True)
-                df.insert(0, "ts", r.index.as_unit("ns").asi8 // 1_000_000)
+            df = self._frame(symbol, b)
             df = df[df["ts"] >= self.keep.get(b, 0)]
             self.cache[key] = df[list(COLS)].reset_index(drop=True).copy()
-            B.load_1m.cache_clear()
         df = self.cache[key]
         ts = df["ts"].to_numpy()
         lo = 0 if start_ms is None else int(np.searchsorted(ts, start_ms, "left"))
@@ -86,6 +100,29 @@ class ReplayFetch:
 
 def replay_fetch(market: str = "spot") -> ReplayFetch:
     return ReplayFetch(market)
+
+
+def download_recent_1m(symbols: list[str], start_ms: int, end_ms: int, workers: int = 8) -> list[str]:
+    """Daily 1m files from data.binance.vision for coins without the full 1m archive (replays only)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from coinbot.data import archive as A
+    RECENT_1M.mkdir(parents=True, exist_ok=True)
+    days = pd.date_range(pd.Timestamp(start_ms, unit="ms").normalize(), pd.Timestamp(end_ms, unit="ms"), freq="D")
+    got = []
+    with ThreadPoolExecutor(workers) as pool:
+        for sym in symbols:
+            if B._path(sym, "spot").exists():
+                continue
+            keys = [f"data/spot/daily/klines/{sym}/1m/{sym}-1m-{d:%Y-%m-%d}.zip" for d in days]
+            frames = [A.parse_klines(raw) for raw in pool.map(A.fetch_zip_csv, keys) if raw]
+            if not frames:
+                log.warning("%s: no 1m files for the replay window", sym)
+                continue
+            df = pd.concat(frames, ignore_index=True).drop_duplicates("ts").sort_values("ts")
+            df.reset_index(drop=True).to_parquet(RECENT_1M / f"{sym}.parquet")
+            got.append(sym)
+    return got
 
 
 class Feed:
@@ -105,10 +142,24 @@ class Feed:
             time.sleep(self.pause)
         return self.fetch(symbol, INTERVAL[b], start_ms, end_ms, limit)
 
-    def warmup(self, now_ms: int) -> None:
+    def set_symbols(self, symbols: list[str], now_ms: int) -> None:
+        """Follow a changing coin list: download history for new coins, forget dropped ones."""
+        symbols = list(dict.fromkeys(symbols))
+        if symbols == self.symbols:
+            return
+        new = [s for s in symbols if s not in self.symbols]
+        for s in self.symbols:
+            if s not in symbols:
+                for b in self.bases:
+                    self.store.pop((s, b), None)
+        self.symbols = symbols
+        if new:
+            self.warmup(now_ms, new)
+
+    def warmup(self, now_ms: int, symbols: list[str] | None = None) -> None:
         """Download history for every symbol and base interval (closed bars before now)."""
         for b in self.bases:
-            for s in self.symbols:
+            for s in (symbols if symbols is not None else self.symbols):
                 n = self.need[b]
                 start = (now_ms // (b * MIN_MS)) * b * MIN_MS - n * b * MIN_MS
                 parts, cur = [], start
@@ -122,7 +173,7 @@ class Feed:
                         break
                 df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=COLS)
                 self.store[(s, b)] = self._closed(df, b, now_ms)
-            log.info("warm-up %s bars: %d symbols", INTERVAL[b], len(self.symbols))
+            log.debug("warm-up %s bars: %d symbols", INTERVAL[b], len(symbols or self.symbols))
 
     @staticmethod
     def _closed(df: pd.DataFrame, b: int, now_ms: int) -> pd.DataFrame:

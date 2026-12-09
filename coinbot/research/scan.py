@@ -64,8 +64,14 @@ def net_returns(rule: Rule, t, step, ei, xi, dr, gr, rs, c: Costs = COSTS) -> np
     return gr - entry_cost - exit_cost - funding
 
 
+MIN_BARS = 300      # a rule may open a trade only once the coin has this many bars (the bot needs them too)
+
+
 def run_rule(rule: Rule, x: Ctx, cond, k: int, direction: int, costs: Costs = COSTS):
-    """Trades of one rule, one direction, on one coin: (entry_idx, exit_idx, dir, net, reason)."""
+    """Trades of one rule, one direction, on one coin: (entry_idx, exit_idx, dir, net, reason).
+
+    No entry before bar MIN_BARS - 1: whether a coin can be traded must not depend on how much
+    history it has TODAY (a young coin would otherwise be traded from its first bars in the past)."""
     s = signals(rule, x, cond)
     if rule.mode == "limit":
         lvl = s["lvl_l"] if direction > 0 else s["lvl_s"]
@@ -74,8 +80,9 @@ def run_rule(rule: Rule, x: Ctx, cond, k: int, direction: int, costs: Costs = CO
                                             mid.astype(np.float64), direction, float(s["sl"]), int(s["hold"]), gap_ms(k))
     else:
         z = np.zeros(x.n, bool)
-        le = np.asarray(s["le"], bool) if direction > 0 else z
-        se = np.asarray(s["se"], bool) if direction < 0 else z
+        early = np.arange(x.n) < MIN_BARS - 1
+        le = (np.asarray(s["le"], bool) & ~early) if direction > 0 else z
+        se = (np.asarray(s["se"], bool) & ~early) if direction < 0 else z
         ei, xi, dr, gr, rs = simulate(x.t, x.o, x.h, x.l, x.c, x.natr(), le, se, np.asarray(s["lx"], bool),
                                       np.asarray(s["sx"], bool), float(s["sl"]), float(s["tp"]), int(s["hold"]), gap_ms(k))
     return ei, xi, dr, net_returns(rule, x.t, x.step, ei, xi, dr, gr, rs, costs), rs

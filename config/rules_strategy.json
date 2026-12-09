@@ -1,8 +1,8 @@
 {
  "note": "written by coinbot.research.portfolio; read by coinbot.live.rulebot",
- "leverage": 0.21250262350357554,
+ "leverage": 0.3171879392003933,
  "risk": {
-  "target_daily_vol": 0.003,
+  "target_daily_vol": 0.004,
   "max_leverage": 3.0,
   "daily_cap": 0.01,
   "kill": 0.03,
@@ -12,35 +12,40 @@
  "symbols": [
   "AAVEUSDT",
   "ADAUSDT",
+  "ASTERUSDT",
   "AVAXUSDT",
-  "BCHUSDT",
   "BNBUSDT",
   "BTCUSDT",
-  "DASHUSDT",
   "DOGEUSDT",
   "ENAUSDT",
   "ETHUSDT",
-  "FETUSDT",
-  "HBARUSDT",
+  "HYPEUSDT",
+  "INJUSDT",
   "LINKUSDT",
   "LTCUSDT",
   "NEARUSDT",
   "PEPEUSDT",
   "SOLUSDT",
+  "STRKUSDT",
   "SUIUSDT",
   "TAOUSDT",
   "TRXUSDT",
   "UNIUSDT",
   "WLDUSDT",
-  "XLMUSDT",
+  "WLFIUSDT",
   "XRPUSDT",
   "ZECUSDT"
  ],
+ "universe": {
+  "top_n": 25,
+  "min_adv": 0.0,
+  "min_age_days": 0
+ },
  "slots": [
   {
    "tf_min": 1440,
    "side": "both",
-   "share": 0.037200031154596476,
+   "share": 0.06655047454382332,
    "rule": {
     "name": "ema_x",
     "family": "이평선 교차",
@@ -56,174 +61,7 @@
   {
    "tf_min": 1440,
    "side": "both",
-   "share": 0.03312008523403224,
-   "rule": {
-    "name": "bb_brk",
-    "family": "볼린저 돌파",
-    "params": {
-     "n": 20,
-     "k": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "bb_brk(n=20,k=1.5)"
-  },
-  {
-   "tf_min": 1440,
-   "side": "long",
-   "share": 0.08806712754598038,
-   "rule": {
-    "name": "pair",
-    "family": "조합 규칙(발굴)",
-    "params": {
-     "a": "거래량급증",
-     "b": "ADX>30",
-     "hold": 16
-    },
-    "mode": "market"
-   },
-   "key": "pair(a=거래량급증,b=ADX>30,hold=16)"
-  },
-  {
-   "tf_min": 360,
-   "side": "long",
-   "share": 0.08421659310963653,
-   "rule": {
-    "name": "macd_x",
-    "family": "MACD 교차",
-    "params": {
-     "trend": 1,
-     "sl": 0
-    },
-    "mode": "market"
-   },
-   "key": "macd_x(trend=1,sl=0)"
-  },
-  {
-   "tf_min": 360,
-   "side": "both",
-   "share": 0.04483966967814391,
-   "rule": {
-    "name": "bb_brk",
-    "family": "볼린저 돌파",
-    "params": {
-     "n": 50,
-     "k": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "bb_brk(n=50,k=1.5)"
-  },
-  {
-   "tf_min": 360,
-   "side": "long",
-   "share": 0.0716934576049685,
-   "rule": {
-    "name": "kelt_brk",
-    "family": "켈트너 채널 돌파",
-    "params": {
-     "m": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "kelt_brk(m=1.5)"
-  },
-  {
-   "tf_min": 120,
-   "side": "long",
-   "share": 0.05026310978727468,
-   "rule": {
-    "name": "ema_x",
-    "family": "이평선 교차",
-    "params": {
-     "f": 10,
-     "s": 50,
-     "sl": 0
-    },
-    "mode": "market"
-   },
-   "key": "ema_x(f=10,s=50,sl=0)"
-  },
-  {
-   "tf_min": 120,
-   "side": "long",
-   "share": 0.06229021845903888,
-   "rule": {
-    "name": "bb_brk",
-    "family": "볼린저 돌파",
-    "params": {
-     "n": 50,
-     "k": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "bb_brk(n=50,k=1.5)"
-  },
-  {
-   "tf_min": 120,
-   "side": "both",
-   "share": 0.1595529041540807,
-   "rule": {
-    "name": "tsmom_thr",
-    "family": "강한 모멘텀 추종",
-    "params": {
-     "n": 6,
-     "z": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "tsmom_thr(n=6,z=1.5)"
-  },
-  {
-   "tf_min": 180,
-   "side": "long",
-   "share": 0.06664523743929407,
-   "rule": {
-    "name": "macd_x",
-    "family": "MACD 교차",
-    "params": {
-     "trend": 1,
-     "sl": 0
-    },
-    "mode": "market"
-   },
-   "key": "macd_x(trend=1,sl=0)"
-  },
-  {
-   "tf_min": 180,
-   "side": "long",
-   "share": 0.04819359390183478,
-   "rule": {
-    "name": "ema_x",
-    "family": "이평선 교차",
-    "params": {
-     "f": 9,
-     "s": 21,
-     "sl": 0
-    },
-    "mode": "market"
-   },
-   "key": "ema_x(f=9,s=21,sl=0)"
-  },
-  {
-   "tf_min": 180,
-   "side": "both",
-   "share": 0.04563946598986371,
-   "rule": {
-    "name": "bb_brk",
-    "family": "볼린저 돌파",
-    "params": {
-     "n": 50,
-     "k": 1.5
-    },
-    "mode": "market"
-   },
-   "key": "bb_brk(n=50,k=1.5)"
-  },
-  {
-   "tf_min": 2880,
-   "side": "both",
-   "share": 0.029391658422732236,
+   "share": 0.06815750605803639,
    "rule": {
     "name": "macd_x",
     "family": "MACD 교차",
@@ -236,119 +74,242 @@
    "key": "macd_x(trend=0,sl=3)"
   },
   {
-   "tf_min": 2880,
+   "tf_min": 1440,
    "side": "both",
-   "share": 0.023560725100143395,
+   "share": 0.07787281200770961,
    "rule": {
-    "name": "tsmom",
-    "family": "시계열 모멘텀(수익률 부호)",
+    "name": "bb_brk",
+    "family": "볼린저 돌파",
     "params": {
-     "n": 12
+     "n": 20,
+     "k": 1.5
     },
     "mode": "market"
    },
-   "key": "tsmom(n=12)"
+   "key": "bb_brk(n=20,k=1.5)"
   },
   {
-   "tf_min": 2880,
+   "tf_min": 240,
+   "side": "both",
+   "share": 0.047699671228216396,
+   "rule": {
+    "name": "bb_brk",
+    "family": "볼린저 돌파",
+    "params": {
+     "n": 50,
+     "k": 1.5
+    },
+    "mode": "market"
+   },
+   "key": "bb_brk(n=50,k=1.5)"
+  },
+  {
+   "tf_min": 240,
+   "side": "both",
+   "share": 0.07868078395817403,
+   "rule": {
+    "name": "squeeze",
+    "family": "볼린저 수축 후 돌파",
+    "params": {
+     "q": 0.2
+    },
+    "mode": "market"
+   },
+   "key": "squeeze(q=0.2)"
+  },
+  {
+   "tf_min": 240,
+   "side": "both",
+   "share": 0.04559653969455088,
+   "rule": {
+    "name": "ema_x",
+    "family": "이평선 교차",
+    "params": {
+     "f": 20,
+     "s": 100,
+     "sl": 0
+    },
+    "mode": "market"
+   },
+   "key": "ema_x(f=20,s=100,sl=0)"
+  },
+  {
+   "tf_min": 60,
    "side": "long",
-   "share": 0.15532613383437124,
+   "share": 0.22202567316111746,
+   "rule": {
+    "name": "rsi2_trend",
+    "family": "추세 속 RSI(2) 눌림",
+    "params": {
+     "lo": 5,
+     "sl": 6
+    },
+    "mode": "market"
+   },
+   "key": "rsi2_trend(lo=5,sl=6)"
+  },
+  {
+   "tf_min": 60,
+   "side": "both",
+   "share": 0.04154467555025018,
+   "rule": {
+    "name": "ema_x",
+    "family": "이평선 교차",
+    "params": {
+     "f": 50,
+     "s": 200,
+     "sl": 0
+    },
+    "mode": "market"
+   },
+   "key": "ema_x(f=50,s=200,sl=0)"
+  },
+  {
+   "tf_min": 60,
+   "side": "both",
+   "share": 0.18548266002464261,
    "rule": {
     "name": "pair",
     "family": "조합 규칙(발굴)",
     "params": {
-     "a": "EMA200아래",
-     "b": "ADX>30",
-     "hold": 4
+     "a": "EMA200위",
+     "b": "6봉급등",
+     "hold": 16
     },
     "mode": "market"
    },
-   "key": "pair(a=EMA200아래,b=ADX>30,hold=4)"
+   "key": "pair(a=EMA200위,b=6봉급등,hold=16)"
+  },
+  {
+   "tf_min": 480,
+   "side": "both",
+   "share": 0.06217151181149717,
+   "rule": {
+    "name": "macd_x",
+    "family": "MACD 교차",
+    "params": {
+     "trend": 1,
+     "sl": 0
+    },
+    "mode": "market"
+   },
+   "key": "macd_x(trend=1,sl=0)"
+  },
+  {
+   "tf_min": 480,
+   "side": "both",
+   "share": 0.05628918724763309,
+   "rule": {
+    "name": "bb_brk",
+    "family": "볼린저 돌파",
+    "params": {
+     "n": 50,
+     "k": 1.5
+    },
+    "mode": "market"
+   },
+   "key": "bb_brk(n=50,k=1.5)"
+  },
+  {
+   "tf_min": 480,
+   "side": "both",
+   "share": 0.047928541041553856,
+   "rule": {
+    "name": "ema_x",
+    "family": "이평선 교차",
+    "params": {
+     "f": 9,
+     "s": 21,
+     "sl": 0
+    },
+    "mode": "market"
+   },
+   "key": "ema_x(f=9,s=21,sl=0)"
   }
  ],
  "backtest": {
   "ALL": {
-   "days": 3398,
-   "years": 9.31,
-   "total_return": 1.39483020271004,
-   "cagr": 0.0983486542799008,
-   "sharpe": 1.663039959982587,
-   "vol_annual": 0.057401209208027784,
-   "pos_days_all": 0.47027663331371394,
-   "neg_days_all": 0.5294290759270159,
-   "pos_days_traded": 0.470415072122461,
-   "worst_day": -0.014881660694322174,
-   "best_day": 0.0356839353104168,
-   "worst_week": -0.023965683685881256,
-   "worst_month": -0.02045281124999132,
-   "pos_weeks": 0.45267489711934156,
-   "pos_months": 0.584070796460177,
-   "max_drawdown": -0.0520270334853038,
-   "max_losing_streak_days": 12,
-   "days_below_-1pct": 21,
-   "days_below_-2pct": 0
+   "days": 3389,
+   "years": 9.28,
+   "total_return": 1.1631160026218121,
+   "cagr": 0.08664718744660238,
+   "sharpe": 1.2003207405993013,
+   "vol_annual": 0.07134872110155785,
+   "pos_days_all": 0.5013278253172028,
+   "neg_days_all": 0.49808203009737384,
+   "pos_days_traded": 0.5016238559196929,
+   "worst_day": -0.0216950921010175,
+   "best_day": 0.0595633564282243,
+   "worst_week": -0.030760709501538752,
+   "worst_month": -0.027068330606910163,
+   "pos_weeks": 0.4639175257731959,
+   "pos_months": 0.6283185840707964,
+   "max_drawdown": -0.08140795221906261,
+   "max_losing_streak_days": 10,
+   "days_below_-1pct": 36,
+   "days_below_-2pct": 4
   },
   "IS": {
-   "days": 2324,
-   "years": 6.37,
-   "total_return": 1.0625026989244675,
-   "cagr": 0.12041211883589154,
-   "sharpe": 1.8673288274653579,
-   "vol_annual": 0.061918465317981314,
-   "pos_days_all": 0.4827882960413081,
-   "neg_days_all": 0.5172117039586919,
-   "pos_days_traded": 0.4827882960413081,
-   "worst_day": -0.014881660694322174,
-   "best_day": 0.0356839353104168,
-   "worst_week": -0.023965683685881256,
-   "worst_month": -0.01432195333990105,
-   "pos_weeks": 0.46987951807228917,
-   "pos_months": 0.6363636363636364,
-   "max_drawdown": -0.04937038069800814,
-   "max_losing_streak_days": 11,
-   "days_below_-1pct": 17,
-   "days_below_-2pct": 0
+   "days": 2315,
+   "years": 6.34,
+   "total_return": 1.1901471513196555,
+   "cagr": 0.1315702857289942,
+   "sharpe": 1.602287230595408,
+   "vol_annual": 0.07909965961242581,
+   "pos_days_all": 0.5140388768898488,
+   "neg_days_all": 0.48552915766738663,
+   "pos_days_traded": 0.5142610198789974,
+   "worst_day": -0.0216950921010175,
+   "best_day": 0.0595633564282243,
+   "worst_week": -0.030760709501538752,
+   "worst_month": -0.019936540138059344,
+   "pos_weeks": 0.5045317220543807,
+   "pos_months": 0.6753246753246753,
+   "max_drawdown": -0.05220518596900581,
+   "max_losing_streak_days": 9,
+   "days_below_-1pct": 29,
+   "days_below_-2pct": 4
   },
   "VAL": {
    "days": 547,
    "years": 1.5,
-   "total_return": 0.14016409013315845,
-   "cagr": 0.09147289235475253,
-   "sharpe": 1.713684105519819,
-   "vol_annual": 0.05186379704316302,
-   "pos_days_all": 0.4606946983546618,
-   "neg_days_all": 0.5393053016453382,
-   "pos_days_traded": 0.4606946983546618,
-   "worst_day": -0.013299976883240028,
-   "best_day": 0.013286537750049288,
-   "worst_week": -0.011928914285380121,
-   "worst_month": -0.015144610644707734,
-   "pos_weeks": 0.4810126582278481,
-   "pos_months": 0.5,
-   "max_drawdown": -0.05202703348530491,
-   "max_losing_streak_days": 11,
-   "days_below_-1pct": 3,
+   "total_return": -0.0005124170052051014,
+   "cagr": -0.0003419527502919184,
+   "sharpe": 0.026631278893805222,
+   "vol_annual": 0.06406733033125799,
+   "pos_days_all": 0.4625228519195612,
+   "neg_days_all": 0.5374771480804388,
+   "pos_days_traded": 0.4625228519195612,
+   "worst_day": -0.01541959270062665,
+   "best_day": 0.015781520409796412,
+   "worst_week": -0.020707657902312104,
+   "worst_month": -0.027068330606910163,
+   "pos_weeks": 0.3924050632911392,
+   "pos_months": 0.6111111111111112,
+   "max_drawdown": -0.06536317163811023,
+   "max_losing_streak_days": 9,
+   "days_below_-1pct": 7,
    "days_below_-2pct": 0
   },
   "TEST": {
    "days": 527,
    "years": 1.44,
-   "total_return": 0.018386989982092095,
-   "cagr": 0.012699117973125063,
-   "sharpe": 0.34195914112811826,
-   "vol_annual": 0.03913489777875351,
-   "pos_days_all": 0.4250474383301708,
-   "neg_days_all": 0.573055028462998,
-   "pos_days_traded": 0.42585551330798477,
-   "worst_day": -0.010143465275153307,
-   "best_day": 0.01613644195585273,
-   "worst_week": -0.011051138855894038,
-   "worst_month": -0.02045281124999132,
-   "pos_weeks": 0.34210526315789475,
+   "total_return": -0.011835808838281725,
+   "cagr": -0.008212466730128876,
+   "sharpe": -0.25379629839693973,
+   "vol_annual": 0.03064449709323685,
+   "pos_days_all": 0.4857685009487666,
+   "neg_days_all": 0.5123339658444023,
+   "pos_days_traded": 0.4866920152091255,
+   "worst_day": -0.009260355658230246,
+   "best_day": 0.008698329837066865,
+   "worst_week": -0.008528111883134737,
+   "worst_month": -0.019194844234728947,
+   "pos_weeks": 0.35526315789473684,
    "pos_months": 0.4444444444444444,
-   "max_drawdown": -0.03865777006867077,
-   "max_losing_streak_days": 12,
-   "days_below_-1pct": 1,
+   "max_drawdown": -0.041070892433840656,
+   "max_losing_streak_days": 10,
+   "days_below_-1pct": 0,
    "days_below_-2pct": 0
   }
  }

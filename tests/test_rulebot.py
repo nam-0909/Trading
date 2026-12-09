@@ -277,3 +277,44 @@ def test_order_below_exchange_minimum_is_not_mistaken_for_an_external_close():
     bot._rebalance(start + 4 * MIN)
     assert bot.st.vpos == {}
     assert sum(r["why"] == "closed by exchange" for r in bot.closed) == 2
+
+
+def test_daily_universe_limits_entries_and_keeps_open_positions():
+    day = 86_400_000
+    fetch, t0, _ = synthetic_fetch(n_min=34_000, seed=11, symbols=("BTCUSDT", "ETHUSDT", "SOLUSDT"))
+    rule = Rule("tsmom", "", {"n": 12})
+    strat = RB.Strategy([RB.Slot(0, 15, rule, "both", 1.0)], 1.0, RB.Risk(daily_cap=1e9, kill=1e9, dd=1e9),
+                        [], {"top_n": 1})
+    start = (t0 + 20_000 * MIN) // day * day + day - 300 * MIN          # 5 hours before a midnight
+    members = lambda d: ["ETHUSDT"] if (d // day) % 2 == 0 else ["SOLUSDT"]
+    calls = []
+
+    def universe(day_ms):
+        calls.append(day_ms)
+        return members(day_ms)
+
+    feed = Feed(fetch, ["BTCUSDT"], [15], history=400)
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0, fee=0.0, slip=0.0), feed, universe=universe)
+    held_over = set()
+    end = start + 3 * day
+    for now in range(start + MIN, end, MIN):
+        bot.step(now)
+        today = members(now // day * day)
+        for v in bot.st.vpos.values():
+            if v.opened == now:
+                assert v.symbol in today, "opened a position on a coin outside today's universe"
+            elif v.symbol not in today:
+                held_over.add(v.key)                     # opened yesterday, coin left the universe today
+        need = {"BTCUSDT"} | set(today) | {v.symbol for v in bot.st.vpos.values()}
+        assert need <= set(feed.symbols)
+        for extra in set(feed.symbols) - need:          # dropped at the next step, after its last exit
+            assert any(r["symbol"] == extra and r["exit_ms"] == now for r in bot.closed[-20:])
+        assert bot._size() == pytest.approx(bot.st.day_start)       # leverage 1 / one member
+    assert sorted(set(calls)) == [d * day for d in range((start + MIN) // day, (end - MIN) // day + 1)]
+    assert len(set(calls)) == len(calls)                 # asked once a day
+    assert held_over, "no position was carried into a day its coin was not a member"
+    closed = pd.DataFrame(bot.closed)
+    carried = closed[closed.apply(lambda r: f"0|{r.symbol}|{r.dir}" in held_over and
+                                  r.symbol not in members(r.exit_ms // day * day), axis=1)]
+    assert len(carried) > 0                              # ... and the bot still closed it by its own rules

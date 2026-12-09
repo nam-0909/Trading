@@ -237,6 +237,7 @@ def main() -> None:
                     help="use the leverage and risk settings saved in config/rules_strategy.json")
     ap.add_argument("--min-adv", type=float, default=0.0,
                     help="trade a coin only while its trailing 30-day traded value is at least this (USDT/day)")
+    ap.add_argument("--kill", type=float, default=None, help="override the kill switch (after --grid)")
     ap.add_argument("--top-n", type=int, default=0,
                     help="each day trade only the N coins with the largest trailing 30-day traded value")
     ap.add_argument("--min-age-days", type=int, default=0,
@@ -378,6 +379,8 @@ def main() -> None:
                     kill=float(best.kill))
         log.info("risk grid (in-sample):\n%s", g.round(4).to_string(index=False))
         log.info("chosen: %s", best.to_dict())
+    if args.kill is not None:
+        risk = Risk(**{**asdict(risk), "kill": args.kill})
     lev = args.lev if args.lev is not None else float(min(risk.max_leverage, risk.target_daily_vol / is_std))
     daily, closed_daily, taken, killed = run(lev, risk)     # headline: marked to market every hour
     first_day = dates[np.flatnonzero(daily.to_numpy() != 0)[0]] if (daily != 0).any() else dates[0]
@@ -418,8 +421,15 @@ def main() -> None:
     pd.DataFrame({"ret": daily, "ret_closed": closed_daily}).to_parquet(S.OUT / f"portfolio_daily_{tag}.parquet")
     log.info("leverage %.2f, trades %d (taken %d, cut by the kill switch %d)", lev, len(T), taken.sum(), killed.sum())
     if args.write_strategy:
+        universe = None
+        symbols = syms
+        if member is not None:
+            # the bot rebuilds this list every day the same way; today's members are only a starting point
+            universe = {"top_n": args.top_n, "min_adv": args.min_adv, "min_age_days": args.min_age_days}
+            last = member.iloc[-1]
+            symbols = sorted(last[last].index)
         strat = {"note": "written by coinbot.research.portfolio; read by coinbot.live.rulebot",
-                 "leverage": lev, "risk": asdict(risk), "symbols": syms,
+                 "leverage": lev, "risk": asdict(risk), "symbols": symbols, "universe": universe,
                  "slots": [{"tf_min": sl["tf_min"], "side": sl["side"], "share": sl["share"],
                             "rule": asdict(rules[sl["rule"]]), "key": sl["rule"]} for sl in slots],
                  "backtest": res["periods"]}

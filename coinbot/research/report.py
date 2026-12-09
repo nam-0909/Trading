@@ -9,8 +9,10 @@ import json
 import numpy as np
 import pandas as pd
 
-from coinbot.config import ROOT
-from coinbot.research.scan import OUT
+from coinbot.config import DERIVED, ROOT
+
+OUT = DERIVED / "research"            # first study: 25 coins with 1m history
+PIT = DERIVED / "research_pit"        # final study: coins picked each day by trailing traded value
 
 REPORT = ROOT / "reports" / "rules_research.md"
 SIDE = {"long": "롱", "short": "숏", "both": "롱+숏"}
@@ -34,8 +36,8 @@ def pct(x, nd=1, sign=True) -> str:
     return f"{100 * x:+.{nd}f}%" if sign else f"{100 * x:.{nd}f}%"
 
 
-def load_json(name: str) -> dict | None:
-    p = OUT / name
+def load_json(name: str, d=None) -> dict | None:
+    p = (d or OUT) / name
     return json.loads(p.read_text()) if p.exists() else None
 
 
@@ -58,9 +60,10 @@ def tf_table() -> str:
     return head + "\n".join(rows)
 
 
-def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL")) -> str:
+def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL"), test_label: str | None = None) -> str:
     label = {"IS": "2017~2023 (규칙·설정 선택)", "VAL": "2024.01~2025.06 (시간 단위 선택)",
-             "TEST": "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체", "PRE2017": "2014~2016 (다른 거래소 기록)"}
+             "TEST": test_label or "**2025.07~2026.12 (최종 시험, 한 번만)**", "ALL": "전체",
+             "PRE2017": "2014~2016 (다른 거래소 기록)"}
     out = ["| 구간 | 연환산 | 샤프 | 수익 난 날 (거래한 날 중) | 최악의 날 | 최악의 주 | 최악의 달 | 수익 난 달 | 최대 낙폭 | -2% 넘게 잃은 날 |",
            "|---|---|---|---|---|---|---|---|---|---|"]
     for n in names:
@@ -73,11 +76,87 @@ def period_table(res: dict, names=("IS", "VAL", "TEST", "ALL")) -> str:
     return "\n".join(out)
 
 
+def rules_table(sel: dict) -> list[str]:
+    lines = ["| 시간 단위 | 규칙 (계열) | 방향 | 비중 | 2017~2023 샤프 | 2024~2025.6 샤프 | 거래당 순수익(bp, 2017~2023) |",
+             "|---|---|---|---|---|---|---|"]
+    for c in sel["chosen"]:
+        for r in c["rules"]:
+            lines.append(f"| {tf_name(c['tf_min'])} | {r['rule']} ({r['family']}) | {SIDE[r['side']]} | {r['weight']:.2f} | "
+                         f"{r['IS_sharpe']:.2f} | {r['VAL_sharpe']:.2f} | {r['IS_mean_bp']:.1f} |")
+    return lines
+
+
+def stress_rows(items: list[tuple[dict, str]]) -> list[str]:
+    lines = ["| 조건 | 구간 | 연환산 | 샤프 | 최악의 날 | 최대 낙폭 | 수익 난 날 |", "|---|---|---|---|---|---|---|"]
+    for j, t in items:
+        for n in ("VAL", "TEST"):
+            st = j["periods"].get(n)
+            if st:
+                lines.append(f"| {t} | {n} | {pct(st['cagr'])} | {st['sharpe']:.2f} | {pct(st['worst_day'], 2)} | "
+                             f"{pct(st['max_drawdown'])} | {pct(st['pos_days_traded'], 0, False)} |")
+    return lines
+
+
+def final_section() -> list[str]:
+    sel, base = load_json("selection.json", PIT), load_json("portfolio_pit_top25.json", PIT)
+    if not (sel and base):
+        return []
+    r = base["risk"]
+    test_label = "2025.07~2026.12 (최종 시험; 검수 중 여러 번 봤음)"
+    lines = ["## 최종 전략: 그날그날 고른 코인으로 다시 찾은 규칙 (봇이 쓰는 설정)",
+             "아래 '코인 선택 편향 검사'에서 25개 고정 목록이 결과를 부풀린 것이 드러나서, 규칙 탐색부터 다시 했다. "
+             "바이낸스 현물 716개 코인(상장폐지 포함)의 1시간봉 전체로, **매일 그 전 30일 거래대금 상위 25개 코인**에서만 "
+             "거래를 열도록 하고 1시간~1주봉 11개 시간 단위 × 494개 규칙 × 3방향을 다시 돌렸다. "
+             "규칙은 코인 기록이 300봉 이상 쌓인 뒤에만 진입한다(봇과 같은 조건). 고르는 순서와 기준은 처음과 같다: "
+             "2017~2023으로 규칙 선택 → 2024.01~2025.06으로 시간 단위 선택(최대 5개) → 2025.07~ 확인.", "",
+             "고른 시간 단위: " + ", ".join(tf_name(c["tf_min"]) for c in sel["chosen"])
+             + (f" — 기준(2017~2023 조건 + 2024.01~2025.06 샤프 플러스 + 서로 1.5배 이상 떨어진 시간 단위)을 통과한 것이 "
+                f"{len(sel['chosen'])}개뿐이라 5개를 채우지 않았다." if len(sel["chosen"]) < 5 else ""), ""]
+    lines += rules_table(sel) + [""]
+    lines += [f"- 레버리지 {base['leverage']:.2f}배 (2017~2023 하루 변동성 {pct(r['target_daily_vol'], 1, False)} 목표), "
+              f"하루 확정 손실 {pct(r['daily_cap'], 0, False)}면 신규 진입 중단, 평가손익 포함 {pct(r['kill'], 0, False)}면 "
+              f"전부 청산(킬 스위치), 최고점 대비 -{100 * r['dd']:.0f}%면 절반 크기, -{200 * r['dd']:.0f}%면 {r['pause_days']}일 휴식.",
+              f"- 거래 {base['trades_taken']:,}건 (킬 스위치로 중간 청산 {base['trades_cut_by_kill_switch']:,}건)", "",
+              period_table(base, test_label=test_label), "",
+              "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in base["years"].items()), "",
+              "최근 24개월: " + ", ".join(f"{k} {pct(v)}" for k, v in base["months_recent"].items()), ""]
+    stress = [("portfolio_pit_top25_nocap.json", "손실 한도·킬 스위치 끔"),
+              ("portfolio_pit_top25_x2.json", "슬리피지 2배"), ("portfolio_pit_top25_x3.json", "슬리피지 3배"),
+              ("portfolio_pit_top25_fund3.json", "롱 펀딩비 3배 (8시간 0.03%)"),
+              ("portfolio_pit_top10.json", "코인 상위 10개만"), ("portfolio_pit_top50.json", "코인 상위 50개"),
+              ("portfolio_pit_top25_lev2x.json", "레버리지 2배"), ("portfolio_pit_top25_lev4x.json", "레버리지 4배")]
+    got = [(load_json(f, PIT), t) for f, t in stress]
+    got = [(j, t) for j, t in got if j]
+    if got:
+        lines += ["### 스트레스 테스트 (최종 전략)", ""] + stress_rows(got) + [
+            "", "기본 설정(손실 한도 켬)의 2025.07~ 손실 폭이 작은 것은 2024~2025 낙폭 때문에 낙폭 브레이크(최고점 대비 -5%면 절반 크기)가 "
+            "2025.07 이후 내내 켜져 있었기 때문이다. 레버리지 2·4배도 같은 이유로 그 구간에는 절반 크기로 돌았다. "
+            "브레이크가 손실을 줄인 대신 반등 수익도 줄였다(브레이크를 끄면 2025.07~ 연 +0.4%, 켜면 -0.8%).", ""]
+    leg = load_json("portfolio_pit_legacy.json", PIT)
+    if leg and "PRE2017" in leg["periods"]:
+        lines += ["### 2017년 이전 (비트스탬프·비트파이넥스, 코인 1~6개)", "", period_table(leg, ("PRE2017",)), "",
+                  "연도별: " + ", ".join(f"{y}년 {pct(v['total_return'])}" for y, v in leg["years"].items() if int(y) < 2017), ""]
+    par = load_json("parity_real.json", PIT)
+    if par:
+        lines += ["### 봇 = 연구 코드 (최종 전략)",
+                  f"실제 봇 코드로 {par['start']}부터 {par['days']}일을 재생했다(매일 상위 {par['universe']['top_n']}개 코인 선정 포함, "
+                  f"그 기간 후보 {par['coins']}개). 연구 시뮬레이터 거래 {par['total']}건 중 **{par['matched']}건 일치**, "
+                  f"연구에 없는 봇 거래 {par['extra']}건.", ""]
+    return lines
+
+
 def main() -> None:
     sel = load_json("selection.json")
     base = load_json("portfolio_spot_x1.json")
-    lines = ["# 규칙 탐색 보고서: 1분봉부터 1주봉까지 44개 시간 단위", ""]
+    lines = ["# 규칙 탐색 보고서: 1분봉부터 1주봉까지 44개 시간 단위", "",
+             "검수 결과는 [`review.md`](review.md). 이 보고서는 두 번의 탐색을 담는다: 맨 앞이 봇이 쓰는 **최종 전략**"
+             "(그날그날 고른 코인), 그 뒤가 **1차 탐색**(지금 기준 상위 25개 코인, 사후 선택 편향이 있었음)과 편향 검사다.", ""]
+    lines += final_section()
     lines += [
+        "# 1차 탐색: 25개 고정 코인 (사후 선택 편향 있음)", "",
+        "> 이 부분의 표는 검수 전 계산이다. 검수에서 두 가지를 고쳤다: ① 코인 목록이 사후 선택이었다(아래 '코인 선택 편향 검사'), "
+        "② 오늘 기준 기록이 300봉 이상인 코인은 과거 첫 봉부터 거래할 수 있게 되어 있었다(미래 정보). ②를 고치면 같은 25개 코인 "
+        "기준 2017~2023 +12.0% → +9.8%, 2024~2025.6 +9.1% → +8.5%, 2025.07~ +1.3% → +1.3%였다.", "",
         "## 무엇을 했나",
         "- **데이터**: 바이낸스 현물 25개 코인의 1분봉 전체(2017.07~2026.12.07)에서 모든 시간 단위를 직접 만들었다. "
         "2017년 이전은 바이낸스가 없었으므로 비트스탬프(BTC, 2011~)와 비트파이넥스(LTC·ETH·XRP·ZEC·DASH)의 1분봉으로 따로 확인했다.",
@@ -152,7 +231,7 @@ def main() -> None:
             lines.append(f"| {float(x):.2f}배 | {pct(v['cagr'])} | {pct(v['worst_day'], 2)} | {pct(t['cagr'])} | "
                          f"{pct(t['max_drawdown'])} | {pct(a['worst_day'], 2)} |")
         lines.append("")
-    uni = [("portfolio_spot1h_25.json", "지금 고른 25개 고정 (1시간봉 기반 재계산, 원래 결과와 같아야 함)"),
+    uni = [("portfolio_spot1h_25.json", "지금 고른 25개 고정"),
            ("portfolio_allcoins_top25.json", "그날그날 거래대금 상위 25개"),
            ("portfolio_allcoins_top50.json", "그날그날 거래대금 상위 50개"),
            ("portfolio_allcoins_adv20m.json", "하루 평균 거래대금 2천만 달러 이상 전부"),
@@ -177,9 +256,19 @@ def main() -> None:
             cell = lambda n: f"{pct(ps[n]['cagr'])} ({ps[n]['sharpe']:.2f})" if n in ps else "-"
             lines.append(f"| {t} | {cell('IS')} | {cell('VAL')} | {cell('TEST')} | "
                          f"{pct(ps['TEST']['max_drawdown']) if 'TEST' in ps else '-'} |")
-        lines += ["", "**해석**: 그날 알 수 있던 정보로 코인을 고르면 2024년 이후 성적이 크게 낮아지고, 2025년 7월 이후는 어느 방법이든 "
-                  "작은 손실(연 -0.3% ~ -3.6%)이었다. 25개 고정 목록의 2024~2025 성적(연 +9%)은 상당 부분 코인 선택 덕이었다. "
-                  "레버리지가 낮아 손실 폭(최대 낙폭 -4~-8%)은 작았다.", ""]
+        pit = [j for j, t in got if not t.startswith("지금 고른")]
+        fixed = [j for j, t in got if t.startswith("지금 고른")]
+        if pit:
+            v = [j["periods"]["VAL"]["cagr"] for j in pit if "VAL" in j["periods"]]
+            te = [j["periods"]["TEST"]["cagr"] for j in pit if "TEST" in j["periods"]]
+            dd = [j["periods"]["ALL"]["max_drawdown"] for j in pit if "ALL" in j["periods"]]
+            fx = fixed[0]["periods"] if fixed else None
+            lines += ["", f"**해석**: 그날 알 수 있던 정보로 코인을 고르면 같은 규칙의 2024.01~2025.06 성적이 연 {pct(min(v))} ~ {pct(max(v))}, "
+                      f"2025.07 이후는 연 {pct(min(te))} ~ {pct(max(te))}였다"
+                      + (f" (25개 고정 목록으로는 {pct(fx['VAL']['cagr'])}, {pct(fx['TEST']['cagr'])})" if fx else "")
+                      + ". 고정 목록의 좋은 성적은 상당 부분 코인을 사후에 고른 덕이었다. "
+                      f"레버리지가 낮아 손실 폭(전체 기간 최대 낙폭 {pct(max(dd))} ~ {pct(min(dd))})은 작았다. "
+                      "(이 표는 모두 '코인 기록 300봉 전에는 진입 금지'를 적용해 다시 계산했다.)", ""]
     leg = load_json("portfolio_legacy_x1.json")
     if leg:
         lines += ["## 2017년 이전 (다른 거래소 기록)",
