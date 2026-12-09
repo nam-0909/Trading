@@ -16,7 +16,7 @@ How it trades (the same as research/sim.py and research/portfolio.py):
 Risk (the same rules as the portfolio replay):
   * size from the equity at 00:00 UTC, leverage from the strategy file (set for a volatility target)
   * daily cap: after the day's realized loss reaches daily_cap no new position opens until 00:00 UTC
-  * kill switch: at 2 x daily_cap down for the day including open positions, everything is closed
+  * kill switch: at `kill` (2%) down for the day including open positions, everything is closed
   * drawdown brake: half size below the peak by dd; pause for pause_days below it by 2 x dd
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ class Risk:
     daily_cap: float = 0.01
     dd: float = 0.05
     pause_days: int = 3
-    kill_mult: float = 2.0          # kill switch at kill_mult x daily_cap including open positions
+    kill: float = 0.02              # kill switch: day down this much including open positions
     disaster: float = 0.15          # exchange-side stop this far from the price when the net position opens
 
 
@@ -367,7 +367,7 @@ class RuleBot:
                 self._on_bar(tf, slots, now_ms)
         # 3) kill switch on marked equity
         eq = self.broker.equity()
-        if self.st.killed_day != self.st.day and eq < self.st.day_start * (1 - self.s.risk.kill_mult * self.s.risk.daily_cap):
+        if self.st.killed_day != self.st.day and eq < self.st.day_start * (1 - self.s.risk.kill):
             log.warning("kill switch: equity %.2f vs day start %.2f, closing everything", eq, self.st.day_start)
             for v in list(self.st.vpos.values()):
                 self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "kill switch")

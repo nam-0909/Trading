@@ -51,6 +51,9 @@ class Risk:
     pause_days: int = 3                 # pause after -10% from the peak
 
 
+GRID = {"target_daily_vol": (0.003, 0.004, 0.006, 0.008), "kill": (0.02, 0.03, 1e9), "daily_cap": (0.01, 0.02, 1e9)}
+
+
 def rule_index() -> dict[str, object]:
     probe = Ctx(B.kbars("BTCUSDT", 1440), 1440 * B.MIN_MS)
     return {r.key(): r for r in all_rules(list(conditions(probe)))}
@@ -232,6 +235,7 @@ def main() -> None:
     ap.add_argument("--selection", default=str(S.OUT / "selection.json"))
     ap.add_argument("--tag", default="")
     ap.add_argument("--write-strategy", action="store_true", help="write config/rules_strategy.json for the bot")
+    ap.add_argument("--grid", action="store_true", help="choose volatility target, daily cap and kill switch in-sample")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     sel = json.loads(open(args.selection).read())
@@ -296,15 +300,37 @@ def main() -> None:
                                                 rk.dd, rk.pause_days)
         return pd.Series(mtm, index=dates), pd.Series(closed, index=dates), taken, killed
 
+    def in_sample(series):
+        part = series[(series.index >= "2017-01-01") & (series.index < "2024-01-01")]
+        return part if len(part) >= 100 else series          # legacy: everything
+
     # leverage: hit the volatility target on the in-sample period (before 2024), without caps
-    if args.lev is not None:
-        lev = args.lev
-    else:
-        d1 = run(1.0, Risk(daily_cap=1e9, kill=1e9, dd=1e9))[0]
-        is_part = d1[(d1.index >= "2017-01-01") & (d1.index < "2024-01-01")]
-        if len(is_part) < 100:            # legacy: use everything
-            is_part = d1
-        lev = float(min(risk.max_leverage, risk.target_daily_vol / max(is_part.std(), 1e-9)))
+    d1 = run(1.0, Risk(daily_cap=1e9, kill=1e9, dd=1e9))[0]
+    is_std = max(float(in_sample(d1[d1 != 0]).std()), 1e-9)
+    grid_rows = []
+    if args.grid:
+        # risk settings chosen on the in-sample period only: worst day >= -3% and drawdown >= -15%,
+        # then the best Sharpe; if nothing qualifies, the smallest worst day
+        for tv in GRID["target_daily_vol"]:
+            lv = float(min(risk.max_leverage, tv / is_std))
+            for kill in GRID["kill"]:
+                for cap in GRID["daily_cap"]:
+                    if cap > kill:
+                        continue
+                    rk = Risk(target_daily_vol=tv, daily_cap=cap, kill=kill)
+                    st = stats(in_sample(run(lv, rk)[0]))
+                    grid_rows.append({"target_daily_vol": tv, "leverage": lv, "kill": kill, "daily_cap": cap,
+                                      **{k: st[k] for k in ("cagr", "sharpe", "worst_day", "max_drawdown",
+                                                            "pos_days_traded", "pos_months")}})
+        g = pd.DataFrame(grid_rows)
+        ok = g[(g.worst_day >= -0.03) & (g.max_drawdown >= -0.15)]
+        best = ok.sort_values(["sharpe", "cagr"], ascending=False).iloc[0] if len(ok) else \
+            g.sort_values("worst_day", ascending=False).iloc[0]
+        risk = Risk(target_daily_vol=float(best.target_daily_vol), daily_cap=float(best.daily_cap),
+                    kill=float(best.kill))
+        log.info("risk grid (in-sample):\n%s", g.round(4).to_string(index=False))
+        log.info("chosen: %s", best.to_dict())
+    lev = args.lev if args.lev is not None else float(min(risk.max_leverage, risk.target_daily_vol / is_std))
     daily, closed_daily, taken, killed = run(lev, risk)     # headline: marked to market every hour
     first_day = dates[np.flatnonzero(daily.to_numpy() != 0)[0]] if (daily != 0).any() else dates[0]
     daily = daily[daily.index >= first_day]
@@ -314,7 +340,7 @@ def main() -> None:
     res = {"market": args.market, "slip_mult": args.slip_mult, "fee_taker": args.fee_taker, "leverage": lev,
            "risk": asdict(risk), "slots": slots, "trades_total": int(len(T)), "trades_taken": int(taken.sum()),
            "trades_cut_by_kill_switch": int(killed.sum()),
-           "periods": {}, "years": {}, "months_recent": {}}
+           "periods": {}, "years": {}, "months_recent": {}, "risk_grid_in_sample": grid_rows}
     for name, (a, b) in periods.items():
         part = daily
         if a:

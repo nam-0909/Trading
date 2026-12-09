@@ -167,3 +167,47 @@ def test_replay_matches_research_simulator():
     print(f"parity: {matched}/{total} research trades reproduced by the bot")
     assert total >= 10
     assert matched / total >= 0.95, f"{matched}/{total} research trades reproduced by the bot"
+
+
+def test_kill_switch_closes_everything_on_a_crash():
+    fetch, t0, data = synthetic_fetch(n_min=30_000, seed=5)
+    eth = data["ETHUSDT"]
+    crash_at = 25_000
+    # steady rise, then -12% in 30 minutes
+    up = 100 * np.exp(np.linspace(0, 0.3, crash_at))
+    down = up[-1] * np.exp(np.linspace(0, -0.12, 30))[1:]
+    flat = np.full(len(eth) - crash_at - 29, down[-1])
+    c = np.r_[up, down, flat]
+    eth["close"] = c
+    eth["open"] = np.r_[c[0], c[:-1]]
+    eth["high"] = np.maximum(eth["open"], c) * 1.0002
+    eth["low"] = np.minimum(eth["open"], c) * 0.9998
+    rule = Rule("pair", "", {"a": "RSI14<30", "b": "ADX>30", "hold": 0})     # no exit signal of its own
+    strat = strategy([(15, rule, "long", 1.0)], ["ETHUSDT"], lev=1.0,
+                     risk=RB.Risk(daily_cap=1.0, kill=0.02, dd=1e9))
+    feed = Feed(fetch, ["BTCUSDT", "ETHUSDT"], [15], history=400)
+    start = t0 + (crash_at - 2_000) * MIN
+    feed.warmup(start)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0, fee=0.0, slip=0.0), feed)
+    bot.step(start + MIN)
+    px = bot.px["ETHUSDT"]
+    # a long worth the whole equity, held by the bot (no stop): only the kill switch can save the day
+    v = RB.VPos(0, "ETHUSDT", 1, 10_000.0 / px, px, 0.0, 0.0, 0, 0, start + MIN)
+    bot.st.vpos[v.key] = v
+    bot._rebalance(start + MIN)
+    assert bot.broker.net()["ETHUSDT"] > 0
+    for m in range(2, 2_100):
+        bot.step(start + m * MIN)
+        if bot.st.killed_day == bot.st.day:
+            break
+    assert bot.st.killed_day == bot.st.day, "kill switch did not fire"
+    assert bot.st.vpos == {}
+    assert any(r["why"] == "kill switch" for r in bot.closed)
+    # the day's loss is close to the 2% threshold (checked each minute), not the full 12% drop
+    assert bot.broker.equity() / bot.st.day_start - 1 > -0.03
+    # nothing opens again that day
+    kill_ms = bot.closed[-1]["exit_ms"]
+    end_of_day = (kill_ms // 86_400_000 + 1) * 86_400_000
+    for m in range(1, int((end_of_day - kill_ms) // MIN)):
+        bot.step(kill_ms + m * MIN)
+    assert bot.st.vpos == {}
