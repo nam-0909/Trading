@@ -52,8 +52,11 @@ def load(tf: int) -> tuple[pd.DataFrame, np.ndarray, np.ndarray] | None:
 ALLOW_LIMIT = False           # the bot trades market-order rules only
 
 
+SIDES: tuple[str, ...] = ("long", "short", "both")      # --sides long: spot accounts (no shorts)
+
+
 def eligible(df: pd.DataFrame, f: dict = FILTER) -> pd.Series:
-    ok = ((df.IS_trades >= f["min_trades"]) & (df.IS_sharpe >= f["min_sharpe"])
+    ok = (df.side.isin(SIDES) & (df.IS_trades >= f["min_trades"]) & (df.IS_sharpe >= f["min_sharpe"])
           & (df.IS_year_pos >= f["min_year_pos"]) & (df.IS_breadth >= f["min_breadth"])
           & (df.IS_mean_bp >= f["min_mean_bp"]) & (df.IS_pos_months >= f["min_pos_months"]))
     return ok if ALLOW_LIMIT else ok & (df["mode"] == "market")
@@ -105,8 +108,11 @@ def main() -> None:
     for k, v in FILTER.items():
         ap.add_argument("--" + k.replace("_", "-"), type=float, default=v,
                         help=f"rule filter (default {v:g}); one coin: lower --min-trades, breadth is 0 or 1")
+    ap.add_argument("--sides", default="long,short,both", help="allowed rule sides, e.g. long (spot)")
     args = ap.parse_args()
     FILTER.update({k: getattr(args, k) for k in FILTER})
+    global SIDES
+    SIDES = tuple(x for x in args.sides.split(",") if x)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     tfs = sorted(int(p.stem.split("_")[1][:-1]) for p in OUT.glob("summary_*m.parquet"))
     rows, sleeves = [], {}

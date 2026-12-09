@@ -537,3 +537,23 @@ def test_coinone_needs_long_only_strategy(tmp_path):
         RB.run("paper", False, 700.0, RB.STRATEGY, "coinone")
     s = RB.load_strategy(RB.STRATEGY.parent / "rules_strategy_coinone.json")
     assert "longonly" in s.filters and all(sl.side in ("long", "both") for sl in s.slots)
+
+
+def test_costs_from_env(monkeypatch):
+    from coinbot.research import scan as S
+    monkeypatch.setenv("COINBOT_COSTS", "fee_taker=0,fee_maker=0,slippage=0.0002,funding_8h=0")
+    c = S._costs_from_env()
+    assert (c.fee_taker, c.fee_maker, c.slippage, c.funding_8h, c.stop_extra) == (0.0, 0.0, 0.0002, 0.0, 0.0002)
+    monkeypatch.setenv("COINBOT_COSTS", "fee=0")
+    with pytest.raises(ValueError):
+        S._costs_from_env()
+    monkeypatch.delenv("COINBOT_COSTS")
+    assert S._costs_from_env() == S.Costs()
+
+
+def test_coinone_strategies_are_long_only_and_spot_sized():
+    for name in ("rules_strategy_coinone.json", "rules_strategy_coinone_slow.json"):
+        s = RB.load_strategy(RB.STRATEGY.parent / name)
+        assert "longonly" in s.filters
+        mx = 2.0 if s.vol_size else 1.0
+        assert s.leverage * mx <= 1.0 + 1e-9            # spot: never more than the account

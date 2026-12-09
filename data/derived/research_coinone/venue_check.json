@@ -1,0 +1,26 @@
+{
+ "trades_per_day_all": 3.993950567671122,
+ "trades_per_day_IS": 3.841910413510582,
+ "trades_per_day_VAL": 4.310786106032907,
+ "trades_per_day_TEST": 4.337205838546321,
+ "2024.01-2025.06": {
+  "trades": 2358,
+  "binance_gross_bp": 29.196442026227682,
+  "coinone_gross_bp": 44.93791695497747,
+  "diff_bp": 15.74147492874978,
+  "corr": 0.966773311195467,
+  "binance_net_bp_after_4bp": 25.196442026227682,
+  "coinone_net_bp_after_4bp": 40.93791695497747,
+  "research_net_bp": 8.332504394035247
+ },
+ "2025.07-": {
+  "trades": 2275,
+  "binance_gross_bp": -6.5483080188568294,
+  "coinone_gross_bp": -1.1995086001488602,
+  "diff_bp": 5.34879941870797,
+  "corr": 0.9801715710311801,
+  "binance_net_bp_after_4bp": -10.54830801885683,
+  "coinone_net_bp_after_4bp": -5.19950860014886,
+  "research_net_bp": -24.50828250553349
+ }
+}

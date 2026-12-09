@@ -69,31 +69,40 @@ unset COINBOT_RESEARCH_OUT; python -m coinbot.research.report
 python -m coinbot.research.traders           # reports/traders.md (115명 표 + 시험 결과)
 ```
 
-## 100만원으로 시작한다면: 코인원 현물 (롱만)
+## 100만원으로 시작한다면: 코인원 현물, 자주 거래하는 수익 우선 전략
 
-바이낸스 BTCUSDT 선물은 최소 주문이 100 USDT라서 100만원(약 725 USDT)으로는 대부분의 규칙이 주문되지 않는다.
-그래서 같은 비트코인 전략을 **코인원 원화 현물**에서 돌리는 설정을 만들었다(`config/rules_strategy_coinone.json`).
+바이낸스 BTCUSDT 선물은 최소 주문이 100 USDT라서 100만원으로는 대부분의 규칙이 주문되지 않는다. 그래서 **코인원 원화 현물**로 돌린다.
+코인원 수수료 0%(2026년 8월부터, 별도 공지 시까지라는 보도) 조건으로 규칙 탐색을 처음부터 다시 했다. 자세한 표는 [`reports/coinone.md`](reports/coinone.md).
 
-- 현물이라 **숏이 없다**(롱만, 빌리지 않음, 1배 이하). 신호는 바이낸스 BTCUSDT 가격으로 만들고 주문은 코인원 KRW-BTC로 낸다.
-- 코인원 최소 주문 5,000원. 100만원이면 가장 작은 규칙 한 건이 약 5,500~22,000원이라 모든 규칙이 주문된다.
-- 코인원 수수료는 2026년 8월부터 0%(별도 공지 시까지)라는 보도가 있어 0%로 계산했다. 0.05%일 때도 함께 계산했다.
+- **하루 평균 약 4번 거래**한다. 15분·40분·1시간·2시간·4시간봉 규칙 15개, 롱만, 노출 최대 0.63배(빌리지 않음).
+- 100만원이면 가장 작은 주문이 약 17,000원이라 코인원 최소 주문(5,000원)에 걸리지 않는다.
 
-  | 구간 | 수수료 0% | 수수료 0.05% | 최악의 날 | 최대 낙폭 |
+  | 기간 | 연 수익 | 최악의 날 | 최대 낙폭 | 비트코인 그냥 보유 |
   |---|---|---|---|---|
-  | 2017~2023 | 연 +12.8% | +11.5% | -1.76% | -3.5% |
-  | 2024.01~2025.06 | +9.3% | +7.5% | -1.09% | -2.5% |
-  | 2025.07~2026.12 | **-0.4%** | -1.2% | -0.68% | -3.1% |
+  | 2017~2023 (규칙·설정 선택) | +27.8% | -2.29% | -8.3% | +4,138% |
+  | 2024.01~2025.06 (시간 단위 선택) | +11.1% | -2.09% | -6.5% | +143% |
+  | 2025.07~2026.12 (선택에 안 씀) | **-2.6%** | -0.72% | -5.0% | -55% |
 
-- **반감기 사이클 때문에 롱 금지 기간(반감기 후 540~900일)에는 거래를 아예 하지 않는다.**
-  2025년 11월~2026년 9월은 거래가 0건이었다. 2018년·2022년 같은 하락장에서도 거의 0%였다(손실도 거의 없음).
-- 100만원 기준으로 보면: 과거 평균(연 10%)이면 1년에 약 10만원, 최근 1년 반 성적이면 약 -4,000원이다.
-- 봇이 연구와 똑같이 매매하는지 실제 1분봉으로 재생해 확인했다: 12건 중 12건, 7건 중 7건 일치, 숏 0건.
+- 100만원으로 보면 1년에 과거 좋은 장이면 약 +28만원, 2024~2025.6 같은 장이면 약 +11만원, 최근 하락장이면 약 -2.6만원이다.
+- **자주 거래하는 만큼 수수료에 민감하다.** 수수료가 0.05%가 되면 2024~2025.6이 +4.6%, 최근이 -5.8%로 떨어진다.
+- 같은 거래를 코인원 실제 가격(1분봉)으로 다시 계산해도 나빠지지 않았다. 봇이 연구와 똑같이 매매하는 것도 확인했다(48/48, 57/57건).
+- 이전 느린 전략(하루 약 1번, 반감기 필터, 하락장에서는 거의 쉼)은 `config/rules_strategy_coinone_slow.json`.
 
 ```bash
 python -m coinbot.live.rulebot run --exchange coinone --network paper --cash 725 \
     --strategy config/rules_strategy_coinone.json                       # 가상 체결 (키 불필요, 725 USDT ≈ 100만원)
 python -m coinbot.live.rulebot run --exchange coinone --network live --live \
     --strategy config/rules_strategy_coinone.json                       # 실제 돈 (코인원 키 필요)
+
+# 코인원 조건 연구 다시 돌리기
+export COINBOT_RESEARCH_OUT=data/derived/research_coinone
+export COINBOT_COSTS="fee_taker=0,fee_maker=0,slippage=0.0002,stop_extra=0.0002,funding_8h=0"
+python -m coinbot.research.scan --symbols BTCUSDT
+python -m coinbot.research.select --min-trades 60 --min-sharpe 0.6 --sides long
+python -m coinbot.research.portfolio --symbols BTCUSDT --grid --grid-lock --grid-vols 0.004,0.006,0.008,0.01,0.012,0.015,0.02 \
+    --select-by cagr --max-worst-day 0.03 --max-mdd 0.15 --max-lev 1.0 --filter longonly --tag co_base \
+    --write-strategy --strategy-out config/rules_strategy_coinone.json
+python -m coinbot.data.coinone_1m && python -m coinbot.research.venue   # 코인원 가격으로 다시 계산
 ```
 
 - 키는 환경변수 `COINONE_ACCESS_TOKEN` / `COINONE_SECRET_KEY` 또는 `config/secrets.toml`(깃 제외)에만 둔다. 출금 권한은 주지 않는다.

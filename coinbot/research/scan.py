@@ -42,7 +42,22 @@ class Costs:
     funding_8h: float = 0.0001     # longs pay this every 8h held; shorts are not credited (conservative)
 
 
-COSTS = Costs()
+def _costs_from_env() -> Costs:
+    """COINBOT_COSTS="fee_taker=0,fee_maker=0,slippage=0.0002,funding_8h=0" prices a different venue
+    (e.g. Coinone KRW spot); unset means the Binance defaults above."""
+    spec = os.environ.get("COINBOT_COSTS", "").strip()
+    if not spec:
+        return Costs()
+    kw = {}
+    for part in spec.split(","):
+        k, v = part.split("=")
+        if k.strip() not in Costs.__dataclass_fields__:
+            raise ValueError(f"COINBOT_COSTS: unknown field {k!r}")
+        kw[k.strip()] = float(v)
+    return Costs(**kw)
+
+
+COSTS = _costs_from_env()
 
 
 def gap_ms(k: int) -> int:

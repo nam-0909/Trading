@@ -246,6 +246,9 @@ def main() -> None:
     ap.add_argument("--mem-gb", type=float, default=10.0)
     ap.add_argument("--no-cap", action="store_true", help="turn off daily cap, kill switch and drawdown brake")
     ap.add_argument("--lev", type=float, default=None, help="fixed leverage instead of the volatility target")
+    ap.add_argument("--max-lev", type=float, default=None, help="cap on leverage (spot: 1)")
+    ap.add_argument("--strategy-in", default=str(ROOT / "config" / "rules_strategy.json"),
+                    help="the strategy --from-strategy reads")
     ap.add_argument("--selection", default=str(S.OUT / "selection.json"))
     ap.add_argument("--tag", default="")
     ap.add_argument("--write-strategy", action="store_true", help="write config/rules_strategy.json for the bot")
@@ -282,7 +285,7 @@ def main() -> None:
     rules = rule_index()
     risk = Risk()
     if args.from_strategy:
-        saved = json.loads((ROOT / "config" / "rules_strategy.json").read_text())
+        saved = json.loads(Path(args.strategy_in).read_text())
         risk = Risk(**{k: v for k, v in saved["risk"].items() if k in Risk.__dataclass_fields__})
         if args.lev is None and not args.retarget:
             args.lev = saved["leverage"]
@@ -398,6 +401,8 @@ def main() -> None:
         return part if len(part) >= 100 else series          # legacy: everything
 
     # leverage: hit the volatility target on the in-sample period (before 2024), without caps
+    mx = args.max_lev or risk.max_leverage                       # spot: total exposure at most 1x
+    risk = Risk(**{**asdict(risk), "max_leverage": mx})
     d1 = run(1.0, Risk(daily_cap=1e9, kill=1e9, dd=1e9))[0]
     is_std = max(float(in_sample(d1[d1 != 0]).std()), 1e-9)
     grid_rows = []
@@ -408,13 +413,13 @@ def main() -> None:
         vols = [float(v) for v in args.grid_vols.split(",") if v] or GRID["target_daily_vol"]
         locks = GRID_LOCK if args.grid_lock else GRID["lock"]
         for tv in vols:
-            lv = float(min(risk.max_leverage, tv / is_std))
+            lv = float(min(mx, tv / is_std))
             for kill in GRID["kill"]:
                 for cap in GRID["daily_cap"]:
                     if cap > kill:
                         continue
                     for lk in locks:
-                        rk = Risk(target_daily_vol=tv, daily_cap=cap, kill=kill, lock=lk)
+                        rk = Risk(target_daily_vol=tv, daily_cap=cap, kill=kill, lock=lk, max_leverage=mx)
                         d_, _, _, _, stop_ = run(lv, rk)
                         st = stats(in_sample(d_))
                         grid_rows.append({"target_daily_vol": tv, "leverage": lv, "kill": kill, "daily_cap": cap,
@@ -427,7 +432,7 @@ def main() -> None:
         best = ok.sort_values(keys, ascending=False).iloc[0] if len(ok) else \
             g.sort_values("worst_day", ascending=False).iloc[0]
         risk = Risk(target_daily_vol=float(best.target_daily_vol), daily_cap=float(best.daily_cap),
-                    kill=float(best.kill), lock=float(best.lock))
+                    kill=float(best.kill), lock=float(best.lock), max_leverage=mx)
         log.info("risk grid (in-sample):\n%s", g.round(4).to_string(index=False))
         log.info("chosen: %s", best.to_dict())
     if args.kill is not None:
