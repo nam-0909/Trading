@@ -3,6 +3,13 @@ rem Coinone paper trading (fake 1,000,000 KRW). Closing this window stops it.
 rem Status: python -m coinbot.live.status   Account start: 2026-12-09 20:12 KST.
 rem Time the PC was off is replayed minute by minute on real Coinone prices when it starts again.
 cd /d "%~dp0"
+if not exist requirements.txt (
+  echo The bot files are not next to this file.
+  echo Extract the whole ZIP first: right-click the ZIP, "Extract All",
+  echo then run run_paper.bat inside the extracted folder.
+  pause
+  exit /b 1
+)
 if not exist state mkdir state
 where python >nul 2>nul
 if errorlevel 1 (
