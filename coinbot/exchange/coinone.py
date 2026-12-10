@@ -58,8 +58,9 @@ class Coinone:
         if d.get("result") != "success":
             raise CoinoneError(d)
         t = d["tickers"][0]
-        return {"last": float(t["last"]), "bid": float(t["best_bids"][0]["price"]),
-                "ask": float(t["best_asks"][0]["price"])}
+        bid, ask = t["best_bids"][0], t["best_asks"][0]
+        return {"ts": int(t["timestamp"]), "last": float(t["last"]), "bid": float(bid["price"]),
+                "ask": float(ask["price"]), "bid_qty": float(bid["qty"]), "ask_qty": float(ask["qty"])}
 
     def markets(self, quote: str = "KRW") -> dict:
         d = self.s.get(f"{BASE}/public/v2/markets/{quote}", timeout=self.timeout).json()

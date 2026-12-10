@@ -643,3 +643,76 @@ def test_days_file_and_daily_journal(tmp_path, monkeypatch):
     monkeypatch.setattr(J, "OUT", tmp_path)
     idx = J.update_index(tag, tmp_path)
     assert idx.count("](20") == n_days
+
+
+def _tick_bot(risk=None):
+    fetch, t0, _ = synthetic_fetch(n_min=3_000, seed=5, symbols=("BTCUSDT",))
+    strat = strategy([(15, Rule("tsmom", "", {"n": 12}), "long", 1.0)], ["BTCUSDT"], risk=risk)
+    feed = Feed(fetch, ["BTCUSDT"], [15], history=400)
+    t = t0 + 2_000 * MIN
+    feed.warmup(t)
+    bot = RB.RuleBot(strat, RB.PaperNet(10_000.0, fee=0.0, slip=0.0), feed, min_order=1.0)
+    bot.step(t)
+    return bot, t, bot.px["BTCUSDT"]
+
+
+def _hold(bot, t, qty, entry, stop=0.0, tp=0.0):
+    v = RB.VPos(0, "BTCUSDT", 1, qty, entry, stop, tp, 0, opened=t)
+    bot.st.vpos[v.key] = v
+    bot._rebalance(t)
+    assert bot.broker.net()["BTCUSDT"] == pytest.approx(qty)
+    return v
+
+
+def test_tick_stop_acts_within_the_minute():
+    bot, t, px = _tick_bot()
+    v = _hold(bot, t, 10.0, px, stop=px * 0.99, tp=px * 1.02)
+    assert not bot.tick(t + 5_000, "BTCUSDT", px * 0.995, px * 0.9949, px * 0.9951)     # above the stop
+    assert v.key in bot.st.vpos
+    # the last trade crosses the stop: closed at once at the bid, and the account follows
+    assert bot.tick(t + 6_000, "BTCUSDT", px * 0.989, px * 0.9888, px * 0.9892)
+    assert not bot.st.vpos and bot.broker.net() == {}
+    row = bot.closed[-1]
+    assert row["why"] == "stop" and row["exit"] == pytest.approx(px * 0.9888) and row["exit_ms"] == t + 6_000
+
+
+def test_tick_take_profit_and_kill_switch():
+    bot, t, px = _tick_bot()
+    _hold(bot, t, 10.0, px, tp=px * 1.01)
+    assert bot.tick(t + 2_000, "BTCUSDT", px * 1.011, px * 1.0105, px * 1.0112)
+    assert bot.closed[-1]["why"] == "take-profit" and bot.closed[-1]["exit"] == pytest.approx(px * 1.0105)
+
+    bot, t, px = _tick_bot(risk=RB.Risk(daily_cap=1e9, kill=0.03, dd=1e9))
+    _hold(bot, t, 9_000.0 / px, px)                  # 90% of equity, no stop of its own
+    assert not bot.tick(t + 2_000, "BTCUSDT", px * 0.98, px * 0.98, px * 0.9801)      # day -1.8%
+    assert bot.tick(t + 3_000, "BTCUSDT", px * 0.96, px * 0.9599, px * 0.9601)        # day -3.6%
+    assert bot.closed[-1]["why"] == "kill switch" and not bot.st.vpos and bot.st.killed_day == bot.st.day
+
+
+def test_tick_reader_records_and_skips_stale(tmp_path):
+    from coinbot.live.ticks import FIELDS, TickReader
+
+    class Client:
+        def ticker(self, target):
+            return {"ts": 1_000_000, "last": 100.0, "bid": 99.0, "ask": 101.0, "bid_qty": 1.0, "ask_qty": 2.0}
+
+    class Down:
+        def ticker(self, target):
+            raise ConnectionError("down")
+
+    r = TickReader(Client(), out_dir=tmp_path)
+    assert r.read(now_ms=1_000_500)["bid"] == 99.0
+    assert r.read(now_ms=1_060_000) is None                # a minute old: kept in the record, not acted on
+    assert TickReader(Down(), out_dir=tmp_path).read(now_ms=1_070_000) is None
+    rows = pd.read_csv(next(tmp_path.glob("BTC_*.csv")))
+    assert list(rows.columns) == FIELDS and len(rows) == 2
+
+
+def test_coinone_equity_between_minutes_needs_no_api_call():
+    c = _FakeCoinone(1_000_000.0, btc=0.01, last=100_000_000.0)
+    b = RB.CoinoneNet(c, pause=0)
+    b.mark("BTCUSDT", *[100_000_000.0] * 4)
+    assert b.equity() == pytest.approx(2_000_000.0)
+    calls = []
+    c.balances = lambda: calls.append(1) or dict(c.bal)
+    assert b.equity_at({"BTCUSDT": 90_000_000.0}) == pytest.approx(1_900_000.0) and not calls

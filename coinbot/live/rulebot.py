@@ -269,6 +269,12 @@ class CoinoneNet:
         self.c, self.symbol, self.target, self.pause = client, symbol, target, pause
         self.name = "coinone"
         self.px_usdt: float | None = None
+        self._bal: dict | None = None          # last balances read (for the second-by-second checks)
+        self._ratio_last = 1.0
+
+    def _balances(self) -> dict:
+        self._bal = self.c.balances()
+        return self._bal
 
     def mark(self, symbol, o, h, low, c) -> None:
         if symbol == self.symbol:
@@ -280,12 +286,21 @@ class CoinoneNet:
         return self.px_usdt / self.c.ticker(self.target)["last"]       # USDT per KRW
 
     def equity(self) -> float:
-        b = self.c.balances()
+        b = self._balances()
         last = self.c.ticker(self.target)["last"]
-        return (b.get("KRW", 0.0) + b.get(self.target, 0.0) * last) * self._ratio()
+        self._ratio_last = self._ratio()
+        return (b.get("KRW", 0.0) + b.get(self.target, 0.0) * last) * self._ratio_last
+
+    def equity_at(self, px: dict) -> float:
+        """No API call: balances from the last read, valued at px[symbol] (same units as the signals)."""
+        b = self._bal if self._bal is not None else self._balances()
+        p = px.get(self.symbol)
+        if not p:
+            return self.equity()
+        return b.get("KRW", 0.0) * self._ratio_last + b.get(self.target, 0.0) * p
 
     def net(self) -> dict[str, float]:
-        q = self.c.balances().get(self.target, 0.0)
+        q = self._balances().get(self.target, 0.0)
         last = self.c.ticker(self.target)["last"]
         return {self.symbol: q} if q * last >= self.MIN_KRW else {}       # dust cannot be sold
 
@@ -308,7 +323,7 @@ class CoinoneNet:
                 return 0.0
             self.c.market_sell(self.target, q)
         time.sleep(self.pause)
-        return self.c.balances().get(self.target, 0.0) - have
+        return self._balances().get(self.target, 0.0) - have
 
     def protect(self, symbol: str, net_qty: float, level: float | None) -> None:
         pass
@@ -581,19 +596,7 @@ class RuleBot:
             if now_ms % (tf * MIN_MS) == 0:
                 self._on_bar(tf, slots, now_ms)
         # 3) kill switch / profit lock on marked equity
-        eq = self.broker.equity()
-        why = None
-        if self.st.killed_day != self.st.day:
-            if eq < self.st.day_start * (1 - self.s.risk.kill):
-                why = "kill switch"
-            elif eq > self.st.day_start * (1 + self.s.risk.lock):
-                why = "profit lock"
-        if why:
-            log.warning("%s: equity %.2f vs day start %.2f, closing everything until 00:00 UTC",
-                        why, eq, self.st.day_start)
-            for v in list(self.st.vpos.values()):
-                self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, why)
-            self.st.killed_day = self.st.day
+        self._risk_exits(now_ms)
         if self._flag("FLATTEN"):
             for v in list(self.st.vpos.values()):
                 self._book_exit(v, self.px.get(v.symbol, v.entry), now_ms, "flatten")
@@ -602,6 +605,63 @@ class RuleBot:
         self.save()
         if self._flag("FLATTEN"):
             raise SystemExit("FLATTEN: all positions closed, bot stopped")
+
+    def _risk_exits(self, now_ms: int, px: dict | None = None) -> bool:
+        """Daily kill switch / profit lock on marked equity: closes every virtual position until 00:00 UTC."""
+        if self.st.killed_day == self.st.day:
+            return False
+        eq = self.broker.equity() if px is None else self._equity_at(px)
+        why = None
+        if eq < self.st.day_start * (1 - self.s.risk.kill):
+            why = "kill switch"
+        elif eq > self.st.day_start * (1 + self.s.risk.lock):
+            why = "profit lock"
+        if not why:
+            return False
+        log.warning("%s: equity %.2f vs day start %.2f, closing everything until 00:00 UTC",
+                    why, eq, self.st.day_start)
+        px = px or self.px
+        for v in list(self.st.vpos.values()):
+            self._book_exit(v, px.get(v.symbol, v.entry), now_ms, why)
+        self.st.killed_day = self.st.day
+        return True
+
+    def _equity_at(self, px: dict) -> float:
+        """Equity at these prices without asking the exchange (real accounts: balances from the last step)."""
+        at = getattr(self.broker, "equity_at", None)
+        return at(px) if at else self.broker.equity()
+
+    def tick(self, now_ms: int, symbol: str, last: float, bid: float, ask: float) -> bool:
+        """Second-by-second check between minute steps, on the exchange's live prices: stops, take-profits
+        and the daily kill switch / profit lock act at once instead of at the next minute. Entries and
+        rule exits still happen only at bar closes, as in the research. A level counts as reached when
+        the last trade crosses it (bars are made of trades); the exit is booked at the price a market
+        order gets (the bid when selling). The minute step still checks the 1m bar afterwards, so a
+        level crossed between two readings is never missed. Returns True when something was closed."""
+        if not any(v.symbol == symbol for v in self.st.vpos.values()):
+            return False
+        self.broker.mark(symbol, last, last, last, last)
+        out = {symbol: bid}                          # long-only in practice; shorts would buy at the ask
+        closed = False
+        for v in list(self.st.vpos.values()):
+            if v.symbol != symbol or now_ms <= v.opened:
+                continue
+            px = bid if v.d > 0 else ask
+            if v.stop and ((v.d > 0 and last <= v.stop) or (v.d < 0 and last >= v.stop)):
+                self._book_exit(v, px, now_ms, "stop")
+                closed = True
+            elif v.tp and ((v.d > 0 and last >= v.tp) or (v.d < 0 and last <= v.tp)):
+                self._book_exit(v, px, now_ms, "take-profit")
+                closed = True
+        if any(v.symbol == symbol for v in self.st.vpos.values()):
+            closed = self._risk_exits(now_ms, {**self.px, **out}) or closed
+        if closed:
+            keep = self.px.get(symbol)
+            self.px[symbol] = bid
+            self._rebalance(now_ms)
+            self.px[symbol] = keep or last
+            self.save()
+        return closed
 
     def _on_bar(self, tf: int, slots: list[Slot], now_ms: int) -> None:
         btc = self.feed.bars("BTCUSDT", tf)
@@ -717,7 +777,7 @@ def replay(strat: Strategy, start: str, days: float, cash: float = 10_000.0, sym
 
 
 def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchange: str = "binance",
-        data: str | None = None, paper_start: str | None = None) -> None:
+        data: str | None = None, paper_start: str | None = None, tick_sec: float = 1.0) -> None:
     from coinbot.exchange.binance_futures import BinanceFutures
     strat = load_strategy(strategy_path)
     if network == "live" and not live_flag:
@@ -729,6 +789,11 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
         if network == "testnet":
             raise SystemExit("Coinone has no testnet: use --network paper, or --network live --live")
         data = data or "coinone"
+        ticks = None
+        if data == "coinone" and tick_sec > 0:    # live KRW prices between minutes (same units as the signals)
+            from coinbot.exchange.coinone import Coinone
+            from coinbot.live.ticks import TickReader
+            ticks = TickReader(Coinone(timeout=3))
         if data == "coinone":                     # signals from Coinone KRW-BTC: everything in KRW
             from coinbot.live.feed import CoinoneFetch
             client, fetch, min_order = None, CoinoneFetch(), CoinoneNet.MIN_KRW
@@ -746,7 +811,7 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
             broker = CoinoneNet(Coinone(sec["COINONE_ACCESS_TOKEN"], sec["COINONE_SECRET_KEY"]))
         start_ms = int(pd.Timestamp(paper_start).tz_convert("UTC").value // 1_000_000) if paper_start else None
         run_loop(strat, client, broker, f"coinone_{network}", min_order=min_order, fee=0.0, fetch=fetch,
-                 paper_start_ms=start_ms if network == "paper" else None)
+                 paper_start_ms=start_ms if network == "paper" else None, ticks=ticks, tick_sec=tick_sec)
         return
     if network == "paper":
         client = BinanceFutures(mode="testnet")       # market data only
@@ -770,7 +835,7 @@ def run(network: str, live_flag: bool, cash: float, strategy_path: Path, exchang
 
 
 def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, fee: float = 0.0005,
-             fetch=None, paper_start_ms: int | None = None) -> None:
+             fetch=None, paper_start_ms: int | None = None, ticks=None, tick_sec: float = 1.0) -> None:
     """Paper accounts only: minutes the bot missed (it was off, or the account started at
     paper_start_ms in the past) are first replayed minute by minute on the recorded prices, through
     the same code and only with bars closed at each minute, so the paper record has no holes.
@@ -807,15 +872,32 @@ def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, 
              ", ".join(f"{k}m" for k in strat.tfs),
              f"top {strat.universe.get('top_n')} coins by 30-day traded value, picked daily" if strat.universe
              else f"{len(strat.symbols)} coins", strat.leverage)
+    if ticks:
+        log.info("reading live prices every %.0f s between minute steps (stops, take-profits, daily limits)", tick_sec)
+    nxt = (int(time.time() * 1000) // MIN_MS + 1) * MIN_MS
     while True:
-        nxt = (int(time.time() * 1000) // MIN_MS + 1) * MIN_MS
-        time.sleep(max(0.0, (nxt - time.time() * 1000) / 1000 + 3.0))   # let the exchange close the bar
-        try:
-            bot.step(nxt)
-        except SystemExit:
-            raise
-        except Exception:
-            log.exception("step failed; retrying next minute")
+        due = nxt + 3000                                  # let the exchange close the bar
+        now = time.time() * 1000
+        if now >= due:
+            try:
+                bot.step(nxt)
+            except SystemExit:
+                raise
+            except Exception:
+                log.exception("step failed; retrying next minute")
+            nxt = (int(time.time() * 1000) // MIN_MS + 1) * MIN_MS
+            continue
+        if ticks:
+            tk = ticks.read()
+            if tk:
+                try:
+                    bot.tick(tk["recv_ms"], "BTCUSDT", tk["last"], tk["bid"], tk["ask"])
+                except Exception:
+                    log.exception("price check failed; the minute step carries on")
+            now = time.time() * 1000
+            time.sleep(max(0.0, min(tick_sec - (now / 1000) % tick_sec, (due - now) / 1000)))
+        else:
+            time.sleep(max(0.0, (due - now) / 1000))
 
 
 def main() -> None:
@@ -832,6 +914,9 @@ def main() -> None:
                    help="price source for signals (default: coinone with --exchange coinone, else binance); "
                         "with coinone prices are KRW, so --cash is KRW")
     r.add_argument("--live", action="store_true")
+    r.add_argument("--tick-sec", type=float, default=1.0,
+                   help="Coinone with Coinone prices: read the live price this often (seconds) between minute "
+                        "steps for stops, take-profits and daily limits, and record it (0 = off)")
     r.add_argument("--cash", type=float, default=10_000.0, help="paper starting cash")
     r.add_argument("--strategy", default=str(STRATEGY))
     p = sub.add_parser("replay")
@@ -843,7 +928,8 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.cmd == "run":
-        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange, args.data, args.paper_start)
+        run(args.network, args.live, args.cash, Path(args.strategy), args.exchange, args.data, args.paper_start,
+            args.tick_sec)
     else:
         bot = replay(load_strategy(Path(args.strategy)), args.start, args.days, args.cash, args.symbols, DATA)
         eq = bot.broker.equity()
