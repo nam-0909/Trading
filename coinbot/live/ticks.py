@@ -52,7 +52,7 @@ class TickReader:
         day = pd.Timestamp(row["recv_ms"], unit="ms").date()
         path = self.out_dir / f"{self.target}_{day}.csv"
         new = not path.exists()
-        with open(path, "a", newline="") as f:
+        with open(path, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             if new:
                 w.writeheader()

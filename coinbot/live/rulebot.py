@@ -103,7 +103,7 @@ def rule_from_dict(d: dict) -> Rule:
 
 
 def load_strategy(path: Path = STRATEGY) -> Strategy:
-    js = json.loads(Path(path).read_text())
+    js = json.loads(Path(path).read_text(encoding="utf-8"))
     slots = [Slot(i, int(s["tf_min"]), rule_from_dict(s["rule"]), s["side"], float(s["share"]))
              for i, s in enumerate(js["slots"])]
     for s in slots:
@@ -401,7 +401,7 @@ class RuleBot:
         self.px: dict[str, float] = {}
         self.closed: list[dict] = []
         if state_path and Path(state_path).exists():
-            js = json.loads(Path(state_path).read_text())
+            js = json.loads(Path(state_path).read_text(encoding="utf-8"))
             vp = {k: VPos(**v) for k, v in js.pop("vpos").items()}
             book = js.pop("broker", None)
             self.st = BotState(**js, vpos=vp)
@@ -416,7 +416,7 @@ class RuleBot:
         js["vpos"] = {k: asdict(v) for k, v in self.st.vpos.items()}
         js["broker"] = self.broker.book()
         tmp = Path(self.state_path).with_suffix(".tmp")
-        tmp.write_text(json.dumps(js))
+        tmp.write_text(json.dumps(js), encoding="utf-8")
         tmp.replace(self.state_path)
 
     def _log(self, row: dict) -> None:
@@ -424,7 +424,7 @@ class RuleBot:
         if not self.trades_path:
             return
         new = not Path(self.trades_path).exists()
-        with open(self.trades_path, "a", newline="") as f:
+        with open(self.trades_path, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(row))
             if new:
                 w.writeheader()
@@ -447,7 +447,7 @@ class RuleBot:
                    "btc": last[4] if last else self.px.get("BTCUSDT", float("nan")),
                    "open_positions": len(self.st.vpos)}
             new = not Path(self.days_path).exists()
-            with open(self.days_path, "a", newline="") as f:
+            with open(self.days_path, "a", newline="", encoding="utf-8") as f:
                 w = csv.DictWriter(f, fieldnames=list(row))
                 if new:
                     w.writeheader()
@@ -852,7 +852,7 @@ def run_loop(strat: Strategy, client, broker, tag: str, min_order: float = 6.0, 
     sp = STATE / f"rulebot_state_{tag}.json"
     t_from = None
     if isinstance(broker, PaperNet):
-        last = json.loads(sp.read_text()).get("last_ms", 0) if sp.exists() else 0
+        last = json.loads(sp.read_text(encoding="utf-8")).get("last_ms", 0) if sp.exists() else 0
         t_from = last if last else paper_start_ms
         if t_from is not None and now - t_from < 2 * MIN_MS:
             t_from = None

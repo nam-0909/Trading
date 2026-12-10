@@ -30,7 +30,7 @@ DAILY_VOL = 0.006                    # the strategy's daily volatility target
 
 
 def _load(tag: str, state_dir: Path):
-    js = json.loads((state_dir / f"rulebot_state_{tag}.json").read_text())
+    js = json.loads((state_dir / f"rulebot_state_{tag}.json").read_text(encoding="utf-8"))
     tp, dp = state_dir / f"rulebot_trades_{tag}.csv", state_dir / f"rulebot_days_{tag}.csv"
     trades = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["exit_ms", "pnl"])
     days = pd.read_csv(dp) if dp.exists() else pd.DataFrame(columns=["day", "ms", "equity", "btc", "open_positions"])
@@ -134,7 +134,7 @@ def final_section(tab: pd.DataFrame, upto: pd.DataFrame, start: float, end: floa
 def update_index(tag: str = TAG, state_dir: Path = STATE) -> str:
     js, trades, days = _load(tag, state_dir)
     tab = daily_table(js, days)
-    head = (OUT / "README.md").read_text().split("## 날짜별 성적")[0] if (OUT / "README.md").exists() else ""
+    head = (OUT / "README.md").read_text(encoding="utf-8").split("## 날짜별 성적")[0] if (OUT / "README.md").exists() else ""
     lines = [head.rstrip(), "", "## 날짜별 성적", "", "| 거래일 (09시~09시) | 손익 | 수익률 | 끝난 거래 | 평가금액 | 누적 |",
              "|---|---|---|---|---|---|"]
     start = float(tab.eq0.iloc[0]) if len(tab) else 0.0
@@ -153,8 +153,8 @@ def main() -> None:
     a = ap.parse_args()
     day, md = journal(a.day, a.tag, final=a.final)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{day}.md").write_text(md)
-    (OUT / "README.md").write_text(update_index(a.tag))
+    (OUT / f"{day}.md").write_text(md, encoding="utf-8")
+    (OUT / "README.md").write_text(update_index(a.tag), encoding="utf-8")
     for kind in ("trades", "days"):              # raw record kept in git, not only in the bot's state folder
         src = STATE / f"rulebot_{kind}_{a.tag}.csv"
         if src.exists():

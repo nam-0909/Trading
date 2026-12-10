@@ -34,7 +34,7 @@ def report(tag: str = "coinone_paper", state_dir: Path = STATE, now_ms: int | No
     sp, tp = state_dir / f"rulebot_state_{tag}.json", state_dir / f"rulebot_trades_{tag}.csv"
     if not sp.exists():
         return f"아직 기록이 없습니다 ({sp.name}). 봇이 시작되지 않았거나 첫 1분이 지나지 않았습니다."
-    js = json.loads(sp.read_text())
+    js = json.loads(sp.read_text(encoding="utf-8"))
     now_ms = now_ms or int(time.time() * 1000)
     book = js.get("broker") or {}
     eq = None

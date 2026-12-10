@@ -92,7 +92,7 @@ class TradingBot:
     # ---------- persistence ----------
     def _load_state(self) -> dict:
         if self.state_path.exists():
-            st = json.loads(self.state_path.read_text())
+            st = json.loads(self.state_path.read_text(encoding="utf-8"))
             st["positions"] = {k: Position(**v) for k, v in st.get("positions", {}).items()}
             return st
         return {"positions": {}, "peak": None, "day": None, "day_start": None, "halted": False,
@@ -104,12 +104,12 @@ class TradingBot:
         if hasattr(self.broker, "book"):
             st["book"] = self.broker.book()
         tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, indent=1, default=str))
+        tmp.write_text(json.dumps(st, indent=1, default=str), encoding="utf-8")
         tmp.replace(self.state_path)
 
     def _log_trade(self, when, symbol, action, direction, qty, price, reason, pnl=None) -> None:
         new = not self.trades_path.exists()
-        with self.trades_path.open("a", newline="") as f:
+        with self.trades_path.open("a", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             if new:
                 w.writerow(["time", "symbol", "action", "dir", "qty", "price", "reason", "pnl", "equity"])

@@ -43,14 +43,14 @@ def load_config(path: str | None, tf: str | None = None) -> BotConfig:
     cfg = BotConfig()
     data: dict = {}
     if path:
-        data = tomllib.loads(Path(path).read_text())
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     if tf:
         data["tf"] = tf
     tf = data.get("tf", cfg.tf)
     strategy = MODELS / f"strategy_{tf}.json"
     names = {f.name for f in fields(BotConfig)}
     if strategy.exists():  # parameters chosen by the backtest; the config file can override
-        for k, v in json.loads(strategy.read_text()).items():
+        for k, v in json.loads(strategy.read_text(encoding="utf-8")).items():
             if k in names:
                 setattr(cfg, k, v)
     for k, v in data.items():
@@ -65,7 +65,7 @@ def secrets() -> dict:
                                              "COINONE_ACCESS_TOKEN", "COINONE_SECRET_KEY")}
     p = ROOT / "config" / "secrets.toml"
     if p.exists():
-        for k, v in tomllib.loads(p.read_text()).items():
+        for k, v in tomllib.loads(p.read_text(encoding="utf-8")).items():
             s.setdefault(k, v)
             if not s[k]:
                 s[k] = v
@@ -128,13 +128,13 @@ def strategy_warning(tf: str) -> None:
     if not p.exists():
         log.warning("no %s: using built-in defaults that were never backtested", p)
         return
-    h = json.loads(p.read_text()).get("_holdout_2024_2026", {})
+    h = json.loads(p.read_text(encoding="utf-8")).get("_holdout_2024_2026", {})
     log.info("%s strategy, 2024-26 test: return %+.1f%%, max drawdown %.1f%%, sharpe %.2f, %s trades", tf,
              100 * (h.get("total_return") or 0), 100 * (h.get("max_drawdown") or 0), h.get("sharpe") or 0,
              h.get("trades"))
     stress = ROOT / "data" / f"bt_stress_{tf}.json"
     if stress.exists():
-        st = json.loads(stress.read_text()).get("slippage 0.10%/side", {})
+        st = json.loads(stress.read_text(encoding="utf-8")).get("slippage 0.10%/side", {})
         if st.get("total_return", 0) < 0:
             log.warning("%s strategy LOSES money in the backtest once slippage is 0.10%%/side "
                         "(%+.1f%%): use it for paper trading only", tf, 100 * st["total_return"])
@@ -209,7 +209,7 @@ def replay(args) -> dict:
     res["model_until"] = str(bot.predictor.meta.get("trained_until"))
     print(json.dumps(res, indent=1))
     eq.to_csv(sd / "equity.csv")
-    (ROOT / "data" / f"replay_{cfg.tf}.json").write_text(json.dumps(res, indent=1, default=str))
+    (ROOT / "data" / f"replay_{cfg.tf}.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
     return res
 
 

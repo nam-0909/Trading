@@ -3,6 +3,7 @@ rem Coinone paper trading (fake 1,000,000 KRW). Closing this window stops it.
 rem Status: python -m coinbot.live.status   Account start: 2026-12-09 20:12 KST.
 rem Time the PC was off is replayed minute by minute on real Coinone prices when it starts again.
 cd /d "%~dp0"
+set PYTHONUTF8=1
 if not exist requirements.txt (
   echo The bot files are not next to this file.
   echo Extract the whole ZIP first: right-click the ZIP, "Extract All",
@@ -32,7 +33,10 @@ echo Paper bot running. Log: state\paper.log   Leave this window open.
 :loop
 python -m coinbot.live.rulebot run --exchange coinone --network paper --cash 1000000 --strategy config/rules_strategy_coinone.json --paper-start 2026-12-09T11:12Z >> state\paper.log 2>&1
 if exist state\FLATTEN goto end
-echo Bot stopped; restarting in 30 seconds. Last lines of state\paper.log show why.
+echo.
+echo Bot stopped. Last lines of state\paper.log:
+powershell -NoProfile -Command "Get-Content -Encoding UTF8 -Tail 8 state\paper.log"
+echo Restarting in 30 seconds...
 timeout /t 30 >nul
 goto loop
 :end
