@@ -27,3 +27,7 @@ data/derived/research_btc/*
 data/derived/research_coinone/*
 !data/derived/research_coinone/*.json
 !data/derived/research_coinone/PLAN.md
+!data/derived/research_scalp/
+data/derived/research_scalp/*
+!data/derived/research_scalp/*.json
+!data/derived/research_scalp/PLAN.md
